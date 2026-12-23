@@ -1,0 +1,1974 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons as Commons
+import "TeachModel.js" as Model
+
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  readonly property string pluginId: "io.github.omar-ayman-ali.teach"
+  readonly property string homeDir: Quickshell.env("HOME")
+  readonly property string stateDir: homeDir + "/.local/state/omarchy-teach"
+  readonly property string boardsDir: stateDir + "/boards"
+  readonly property string assetsDir: stateDir + "/assets"
+  readonly property string exportDir: homeDir + "/Pictures/Teach"
+  readonly property string indexFilePath: stateDir + "/index.json"
+  readonly property string legacyBoardFilePath: stateDir + "/board.json"
+  readonly property string helperScriptPath: decodeURIComponent(Qt.resolvedUrl("teach_io.py").toString().replace(/^file:\/\//, ""))
+
+  // Configurable defaults (pushed by BarWidget.qml from shell.json)
+  property string defaultBoardTheme: "light"
+  property bool showBoardGrid: true
+  property bool resetZoomOnClose: true
+  property bool crispIntegerZoom: true
+  property real defaultSpotlightRadius: Model.SPOTLIGHT_DEFAULT_RADIUS
+  property real spotlightDim: Model.SPOTLIGHT_DEFAULT_DIM
+  property bool settingsApplied: false
+
+  // Multi-board persistence state
+  property bool indexLoaded: false
+  property bool indexFileMissing: false
+  property string legacyBoardText: ""
+  property bool legacyBoardChecked: false
+  property bool boardLoaded: false
+  property bool boardDirty: false
+  property bool saveFlash: false
+  property string activeBoardId: "default"
+  property var boardsList: [{ id: "default", name: "Board 1", updatedAt: 0, itemCount: 0 }]
+  property string pendingNewBoardId: ""
+  property string lastExportPath: ""
+  property string lastStatusNotice: ""
+
+  // Async image / picker / export tracking
+  property bool pickingFile: false
+  property string filePickerMode: "portal"
+  property bool hasPendingImgTarget: false
+  property real pendingImgTargetWX: 0
+  property real pendingImgTargetWY: 0
+  property string pendingExportMode: ""
+  property var exportQueue: []
+  property string activeExportJobJson: ""
+  property int exportSeq: 0
+  property int boardSeqCounter: 2
+
+  // Live session state
+  property bool overlayOpen: false
+  property bool overlayClosing: false
+  property bool whiteboardActive: false
+  property bool spotlightLocked: false
+  property real spotlightRadius: Model.SPOTLIGHT_DEFAULT_RADIUS
+  property string boardTheme: "light"
+  property bool boardGrid: true
+  property string activeTool: "pen"
+  property string activeShape: "arrow"
+  property string activeShapeFill: "tint"
+  property string penColor: "red"
+  property string highlighterColor: "yellow"
+  property string laserColor: "red"
+  property string stickyColor: "yellow"
+  property int penWidth: Model.PEN_DEFAULT_WIDTH
+  property int highlighterWidth: Model.HIGHLIGHTER_DEFAULT_WIDTH
+  property int eraserRadius: Model.ERASER_DEFAULT_RADIUS
+  property real zoomFactor: 1.0
+  property real boardZoom: 1.0
+  property real boardPanX: 0
+  property real boardPanY: 0
+  property real boardViewWidth: 1200
+  property real boardViewHeight: 750
+  property bool sessionLocked: false
+
+  // Pending zoom coalescing & Hyprland 0.57+ (eval) / legacy (keyword) mode
+  property bool hasPendingZoom: false
+  property real pendingZoomFactor: 1.0
+  property string zoomWriteMode: "eval"
+  property bool zoomFallbackTried: false
+
+  // Separate item layers & lightweight delta undo/redo stacks
+  property var screenItems: []
+  property var screenUndo: []
+  property var screenRedo: []
+  property var boardItems: []
+  property var boardUndo: []
+  property var boardRedo: []
+  property string selectedItemId: ""
+  property var selectedItemIds: []
+  property int nextItemSeq: 1
+  property var pendingEraseEntries: []
+  property int canvasRevision: 0
+
+  readonly property string currentBoardFilePath: root.boardsDir + "/" + root.activeBoardId + ".json"
+  readonly property string activeBoardName: {
+    var list = root.boardsList
+    if (Array.isArray(list)) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].id === root.activeBoardId) {
+          return String(list[i].name || list[i].id)
+        }
+      }
+    }
+    return "Board 1"
+  }
+  readonly property bool selectedItemIsSticky: {
+    var _ = root.canvasRevision
+    if (!root.whiteboardActive || root.activeTool !== "cursor" || root.selectedItemId === "") return false
+    var sel = root.findItemById(root.selectedItemId)
+    return !!sel && sel.kind === "sticky"
+  }
+  readonly property string activeColorId: {
+    var _ = root.canvasRevision
+    if (root.whiteboardActive && root.activeTool === "cursor" && root.selectedItemId !== "") {
+      var sel = root.findItemById(root.selectedItemId)
+      if (sel && sel.kind !== "image" && sel.colorId) return String(sel.colorId)
+    }
+    if (root.activeTool === "highlighter") return root.highlighterColor
+    if (root.activeTool === "laser") return root.laserColor
+    if (root.activeTool === "sticky") return root.stickyColor
+    return root.penColor
+  }
+  readonly property int activeToolWidth: root.activeTool === "highlighter" ? root.highlighterWidth : root.penWidth
+  readonly property var activeItems: root.whiteboardActive ? root.boardItems : root.screenItems
+  readonly property var activeStrokes: root.activeItems
+  readonly property int strokeCount: root.activeItems ? root.activeItems.length : 0
+  readonly property int boardItemCount: root.boardItems ? root.boardItems.length : 0
+  readonly property bool canUndo: (root.whiteboardActive ? root.boardUndo : root.screenUndo).length > 0
+  readonly property bool canRedo: (root.whiteboardActive ? root.boardRedo : root.screenRedo).length > 0
+  readonly property real effectiveZoom: root.overlayOpen && root.whiteboardActive ? root.boardZoom : root.zoomFactor
+  readonly property real effectiveMaxZoom: root.overlayOpen && root.whiteboardActive ? Model.BOARD_MAX_ZOOM : Model.MAX_ZOOM
+  readonly property bool isZoomed: root.overlayOpen && root.whiteboardActive
+    ? Math.abs(root.boardZoom - 1.0) > 0.01
+    : root.zoomFactor > 1.01
+  readonly property bool onLightSurface: root.whiteboardActive && root.boardTheme === "light"
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  function allocateItemId() {
+    var id = "i" + String(root.nextItemSeq)
+    root.nextItemSeq = root.nextItemSeq + 1
+    return id
+  }
+
+  function allocateBoardId(nameHint) {
+    var base = Model.sanitizeBoardId(nameHint)
+    if (!base) base = "board-" + String(Date.now()).slice(-6)
+    var existing = {}
+    for (var i = 0; i < root.boardsList.length; i++) {
+      if (root.boardsList[i] && root.boardsList[i].id) existing[root.boardsList[i].id] = true
+    }
+    var candidate = base
+    var suffix = 2
+    while (existing[candidate]) {
+      candidate = (base.slice(0, 42) + "-" + String(suffix))
+      suffix++
+    }
+    return candidate
+  }
+
+  function syncSequenceFromItems(items) {
+    var maxSeq = root.nextItemSeq
+    if (!Array.isArray(items)) return
+    for (var i = 0; i < items.length; i++) {
+      var id = items[i] && items[i].id ? String(items[i].id) : ""
+      var match = /^i(\d+)$/.exec(id)
+      if (match) {
+        var n = parseInt(match[1], 10)
+        if (isFinite(n) && n + 1 > maxSeq) maxSeq = n + 1
+      }
+    }
+    root.nextItemSeq = maxSeq
+  }
+
+  function notifyDesktop(headline, detail, glyph) {
+    var cmd = ["omarchy-notification-send", "--app-name", "Teach"]
+    if (glyph) {
+      cmd.push("-g")
+      cmd.push(glyph)
+    }
+    cmd.push(String(headline || "Teach"))
+    if (detail) cmd.push(String(detail))
+    Quickshell.execDetached(cmd)
+  }
+
+  function updateActiveBoardMeta() {
+    var list = Array.isArray(root.boardsList) ? root.boardsList.slice() : []
+    var found = false
+    var nowMs = Date.now()
+    var count = root.boardItems ? root.boardItems.length : 0
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === root.activeBoardId) {
+        list[i] = {
+          id: list[i].id,
+          name: list[i].name,
+          updatedAt: nowMs,
+          itemCount: count
+        }
+        found = true
+        break
+      }
+    }
+    if (!found) {
+      list.push({ id: root.activeBoardId, name: root.activeBoardName, updatedAt: nowMs, itemCount: count })
+    }
+    root.boardsList = list
+  }
+
+  function writeIndexNow() {
+    if (!root.indexLoaded) return
+    var payload = Model.serializeBoardIndex({
+      activeBoardId: root.activeBoardId,
+      boards: root.boardsList
+    })
+    indexFile.setText(payload)
+  }
+
+  function loadBoardFromText(raw) {
+    var parsed = Model.parseBoardState(raw)
+    root.boardLoaded = true
+    root.boardUndo = []
+    root.boardRedo = []
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    if (!parsed.ok) {
+      root.boardItems = []
+      root.boardZoom = 1.0
+      root.boardPanX = 0
+      root.boardPanY = 0
+      root.canvasRevision++
+      return
+    }
+    root.boardTheme = parsed.boardTheme
+    root.boardGrid = parsed.boardGrid
+    root.boardZoom = parsed.camera.zoom
+    root.boardPanX = parsed.camera.panX
+    root.boardPanY = parsed.camera.panY
+    root.boardItems = parsed.items
+    root.syncSequenceFromItems(parsed.items)
+    root.updateActiveBoardMeta()
+    root.canvasRevision++
+  }
+
+  function resetEmptyBoardState() {
+    root.boardTheme = root.defaultBoardTheme
+    root.boardGrid = root.showBoardGrid
+    root.boardZoom = 1.0
+    root.boardPanX = 0
+    root.boardPanY = 0
+    root.boardItems = []
+    root.boardUndo = []
+    root.boardRedo = []
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.boardLoaded = true
+    root.canvasRevision++
+  }
+
+  function scheduleBoardSave() {
+    if (!root.boardLoaded) return
+    root.boardDirty = true
+    saveBoardTimer.restart()
+  }
+
+  function writeBoardNow() {
+    if (!root.boardLoaded || !root.boardDirty) return
+    saveBoardTimer.stop()
+    root.boardDirty = false
+    root.updateActiveBoardMeta()
+    var payload = Model.serializeBoardState({
+      boardTheme: root.boardTheme,
+      boardGrid: root.boardGrid,
+      camera: {
+        zoom: root.boardZoom,
+        panX: root.boardPanX,
+        panY: root.boardPanY
+      },
+      items: root.boardItems
+    })
+    boardFile.setText(payload)
+    root.writeIndexNow()
+  }
+
+  function saveBoardNow() {
+    if (!root.boardLoaded) return false
+    root.boardDirty = true
+    root.writeBoardNow()
+    root.saveFlash = true
+    saveFlashTimer.restart()
+    return true
+  }
+
+  function createBoard(requestedName) {
+    if (root.boardDirty) root.writeBoardNow()
+    var cleanName = Model.sanitizeBoardName(requestedName, "Board " + String(root.boardSeqCounter))
+    root.boardSeqCounter = root.boardSeqCounter + 1
+    var newId = root.allocateBoardId(cleanName)
+    var nextList = Array.isArray(root.boardsList) ? root.boardsList.slice() : []
+    nextList.push({ id: newId, name: cleanName, updatedAt: Date.now(), itemCount: 0 })
+    root.boardsList = nextList
+    root.pendingNewBoardId = newId
+    root.boardTheme = root.defaultBoardTheme
+    root.boardGrid = root.showBoardGrid
+    root.boardZoom = 1.0
+    root.boardPanX = 0
+    root.boardPanY = 0
+    root.boardItems = []
+    root.boardUndo = []
+    root.boardRedo = []
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.boardLoaded = true
+    root.activeBoardId = newId
+    root.canvasRevision++
+    Qt.callLater(function() {
+      root.saveBoardNow()
+    })
+    return newId
+  }
+
+  function switchBoard(targetId) {
+    var bid = Model.sanitizeBoardId(targetId)
+    if (!bid || bid === root.activeBoardId) return false
+    var found = false
+    for (var i = 0; i < root.boardsList.length; i++) {
+      if (root.boardsList[i] && root.boardsList[i].id === bid) {
+        found = true
+        break
+      }
+    }
+    if (!found) return false
+    if (root.boardDirty) root.writeBoardNow()
+    root.pendingNewBoardId = ""
+    root.boardLoaded = false
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.boardUndo = []
+    root.boardRedo = []
+    root.activeBoardId = bid
+    root.writeIndexNow()
+    return true
+  }
+
+  function renameBoard(boardId, newName) {
+    var bid = Model.sanitizeBoardId(boardId || root.activeBoardId)
+    var clean = Model.sanitizeBoardName(newName, "")
+    if (!bid || !clean) return false
+    var list = Array.isArray(root.boardsList) ? root.boardsList.slice() : []
+    var changed = false
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === bid) {
+        list[i] = {
+          id: list[i].id,
+          name: clean,
+          updatedAt: Date.now(),
+          itemCount: list[i].itemCount
+        }
+        changed = true
+        break
+      }
+    }
+    if (!changed) return false
+    root.boardsList = list
+    root.writeIndexNow()
+    root.saveFlash = true
+    saveFlashTimer.restart()
+    return true
+  }
+
+  function deleteBoard(boardId) {
+    var bid = Model.sanitizeBoardId(boardId)
+    if (!bid || !Array.isArray(root.boardsList) || root.boardsList.length <= 1) return false
+    var remaining = []
+    var removed = false
+    for (var i = 0; i < root.boardsList.length; i++) {
+      if (root.boardsList[i] && root.boardsList[i].id === bid) removed = true
+      else remaining.push(root.boardsList[i])
+    }
+    if (!removed || remaining.length === 0) return false
+    var deletingActive = (bid === root.activeBoardId)
+    root.boardsList = remaining
+    if (deletingActive) {
+      saveBoardTimer.stop()
+      root.boardDirty = false
+      root.pendingNewBoardId = ""
+      root.boardLoaded = false
+      root.selectedItemIds = []
+      root.selectedItemId = ""
+      root.boardUndo = []
+      root.boardRedo = []
+      root.activeBoardId = remaining[0].id
+    }
+    root.writeIndexNow()
+    deleteBoardProc.command = ["/usr/bin/python3", root.helperScriptPath, "delete-board-file", root.boardsDir, bid]
+    deleteBoardProc.running = true
+    return true
+  }
+
+  function configure(settings) {
+    if (!settings) return
+    var nextTheme = Model.normalizeBoardTheme(settings.defaultBoardTheme)
+    var nextGrid = settings.showBoardGrid !== false
+    var nextReset = settings.resetZoomOnClose !== false
+
+    root.defaultBoardTheme = nextTheme
+    root.showBoardGrid = nextGrid
+    root.resetZoomOnClose = nextReset
+    if (settings.crispIntegerZoom !== undefined && settings.crispIntegerZoom !== null) {
+      root.crispIntegerZoom = settings.crispIntegerZoom !== false
+    }
+    if (settings.spotlightRadius !== undefined && settings.spotlightRadius !== null) {
+      root.defaultSpotlightRadius = Model.clampSpotlightRadius(settings.spotlightRadius)
+    }
+    if (settings.spotlightDim !== undefined && settings.spotlightDim !== null) {
+      root.spotlightDim = Model.clampSpotlightDim(settings.spotlightDim)
+    }
+
+    if (!root.settingsApplied) {
+      if (!root.boardLoaded || root.boardItems.length === 0) {
+        root.boardTheme = nextTheme
+        root.boardGrid = nextGrid
+      }
+      root.spotlightRadius = root.defaultSpotlightRadius
+      root.settingsApplied = true
+    }
+  }
+
+  function setSessionLocked(locked) {
+    var nextLocked = !!locked
+    if (root.sessionLocked === nextLocked) return
+    root.sessionLocked = nextLocked
+    if (nextLocked) {
+      overlayCloseTimer.stop()
+      root.overlayClosing = false
+      if (root.overlayOpen) root.closeOverlay(true)
+    }
+  }
+
+  function openOverlay(tool, whiteboard) {
+    if (root.sessionLocked) return false
+    overlayCloseTimer.stop()
+    root.overlayClosing = false
+    var prevBoard = root.whiteboardActive
+    if (whiteboard !== undefined && whiteboard !== null) {
+      root.whiteboardActive = !!whiteboard
+    }
+    if (tool !== undefined && tool !== null && String(tool) !== "") {
+      var normalized = Model.normalizeTool(tool)
+      root.activeTool = normalized
+      if (normalized === "cursor" && !root.whiteboardActive && whiteboard === false) {
+        root.whiteboardActive = false
+      }
+    } else if (root.whiteboardActive && root.activeTool === "cursor") {
+      root.activeTool = "pen"
+    }
+    if (!root.whiteboardActive && (root.activeTool === "sticky" || root.activeTool === "shape" || root.activeTool === "text")) {
+      root.activeTool = "pen"
+    }
+    root.overlayOpen = true
+    if (root.whiteboardActive && root.zoomFactor > 1.01) {
+      root.applyCompositorZoom(1.0)
+    } else if (!root.whiteboardActive && prevBoard && root.zoomFactor > 1.01) {
+      root.applyCompositorZoom(root.zoomFactor)
+    } else if (!root.whiteboardActive) {
+      root.refreshZoom()
+    }
+    return true
+  }
+
+  function closeOverlay(immediate) {
+    if (!root.overlayOpen) return
+    var wasBoard = root.whiteboardActive
+    var closeAnimMs = Commons.Style.duration(260)
+    var animateClose = wasBoard && !immediate && !root.sessionLocked && !root.pickingFile
+      && closeAnimMs > 0 && !!overlayLoader.item
+    if (animateClose) {
+      // Set overlayClosing BEFORE overlayOpen = false so overlayLoader stays active continuously
+      root.overlayClosing = true
+      overlayCloseTimer.interval = closeAnimMs + 35
+      overlayCloseTimer.restart()
+    } else {
+      overlayCloseTimer.stop()
+      root.overlayClosing = false
+    }
+    root.overlayOpen = false
+    root.whiteboardActive = false
+    root.spotlightLocked = false
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.pendingEraseEntries = []
+    if (root.boardDirty) root.writeBoardNow()
+    if (root.resetZoomOnClose) {
+      if (root.zoomFactor > 1.01 || wasBoard) {
+        root.setScreenZoom(Model.MIN_ZOOM)
+      }
+    } else if (wasBoard && root.zoomFactor > 1.01) {
+      root.applyCompositorZoom(root.zoomFactor)
+    }
+  }
+
+  function toggleOverlay() {
+    if (root.overlayOpen) root.closeOverlay()
+    else root.openOverlay(undefined, undefined)
+  }
+
+  function setWhiteboard(enabled) {
+    var next = !!enabled
+    var changed = root.whiteboardActive !== next
+    root.whiteboardActive = next
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.pendingEraseEntries = []
+    if (!next && (root.activeTool === "sticky" || root.activeTool === "shape" || root.activeTool === "text")) {
+      root.activeTool = "pen"
+    }
+    if (changed && root.overlayOpen) {
+      if (next) {
+        if (root.zoomFactor > 1.01) root.applyCompositorZoom(1.0)
+      } else {
+        if (root.zoomFactor > 1.01) root.applyCompositorZoom(root.zoomFactor)
+      }
+    }
+    root.canvasRevision++
+  }
+
+  function toggleWhiteboard() {
+    if (!root.overlayOpen) {
+      root.openOverlay("pen", true)
+      return
+    }
+    root.setWhiteboard(!root.whiteboardActive)
+  }
+
+  function setSpotlightLocked(enabled) {
+    var next = !!enabled
+    if (next && root.activeTool === "cursor" && !root.whiteboardActive) {
+      root.activeTool = "pen"
+    }
+    root.spotlightLocked = next
+  }
+
+  function toggleSpotlight() {
+    if (!root.overlayOpen) {
+      var launchTool = root.activeTool === "cursor" ? "pen" : root.activeTool
+      if (root.openOverlay(launchTool, false)) {
+        root.spotlightLocked = true
+      }
+      return
+    }
+    root.setSpotlightLocked(!root.spotlightLocked)
+  }
+
+  function adjustSpotlightRadius(deltaPx) {
+    var delta = Number(deltaPx) || 0
+    root.spotlightRadius = Model.clampSpotlightRadius(root.spotlightRadius + delta)
+  }
+
+  function resetSpotlightRadius() {
+    root.spotlightRadius = root.defaultSpotlightRadius
+  }
+
+  function setTool(tool) {
+    var next = Model.normalizeTool(tool)
+    if (!root.whiteboardActive && (next === "sticky" || next === "shape" || next === "text")) {
+      root.setWhiteboard(true)
+    }
+    root.activeTool = next
+    if (next !== "cursor") {
+      root.selectedItemIds = []
+      root.selectedItemId = ""
+    }
+  }
+
+  function setShape(shapeName) {
+    root.activeShape = Model.normalizeShape(shapeName)
+    if (!root.whiteboardActive) root.setWhiteboard(true)
+    root.activeTool = "shape"
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+  }
+
+  function applyBatchUpdates(prevs, nexts) {
+    if (!Array.isArray(prevs) || !Array.isArray(nexts) || prevs.length === 0) return false
+    var isBoard = root.whiteboardActive
+    var list = (isBoard ? root.boardItems : root.screenItems).slice()
+    var map = {}
+    for (var k = 0; k < nexts.length; k++) map[nexts[k].id] = nexts[k]
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && map[list[i].id]) list[i] = Model.cloneItem(map[list[i].id])
+    }
+    if (isBoard) {
+      root.boardItems = list
+      root.scheduleBoardSave()
+    } else {
+      root.screenItems = list
+    }
+    if (prevs.length === 1) {
+      root.pushDelta(isBoard, { op: "update", id: prevs[0].id, prev: prevs[0], next: nexts[0] })
+    } else {
+      root.pushDelta(isBoard, { op: "updateMany", prevs: prevs, nexts: nexts })
+    }
+    root.canvasRevision++
+    return true
+  }
+
+  function setShapeFill(mode) {
+    var normalized = Model.normalizeFillMode(mode)
+    root.activeShapeFill = normalized
+    if (root.whiteboardActive && root.selectedItemIds.length > 0) {
+      var sels = root.selectedItemsList()
+      var prevs = []
+      var nexts = []
+      for (var i = 0; i < sels.length; i++) {
+        var sel = sels[i]
+        if (sel && sel.kind === "shape" && !Model.isConnectorShape(sel.shape) && sel.shape !== "frame" && sel.fillMode !== normalized) {
+          prevs.push(Model.cloneItem(sel))
+          var next = Model.cloneItem(sel)
+          next.fillMode = normalized
+          nexts.push(next)
+        }
+      }
+      root.applyBatchUpdates(prevs, nexts)
+    }
+  }
+
+  function cycleSelectedShapeFill() {
+    var sels = root.selectedItemsList()
+    var cur = root.activeShapeFill
+    for (var i = 0; i < sels.length; i++) {
+      if (sels[i] && sels[i].kind === "shape" && !Model.isConnectorShape(sels[i].shape) && sels[i].shape !== "frame") {
+        cur = Model.normalizeFillMode(sels[i].fillMode)
+        break
+      }
+    }
+    var idx = Model.FILL_MODES.indexOf(cur)
+    var nextMode = Model.FILL_MODES[(idx + 1) % Model.FILL_MODES.length]
+    root.setShapeFill(nextMode)
+  }
+
+  function adjustSelectedFontSize(delta) {
+    if (!root.whiteboardActive || root.selectedItemIds.length === 0) return false
+    var d = Number(delta) || 0
+    if (d === 0) return false
+    var sels = root.selectedItemsList()
+    var prevs = []
+    var nexts = []
+    for (var i = 0; i < sels.length; i++) {
+      var sel = sels[i]
+      if (!sel) continue
+      if (sel.kind === "text") {
+        var tCur = Number(sel.fontSize) || Model.TEXT_DEFAULT_SIZE
+        var tNext = Math.max(10, Math.min(96, Math.round(tCur + d)))
+        if (tNext !== tCur) {
+          prevs.push(Model.cloneItem(sel))
+          var tCopy = Model.cloneItem(sel)
+          tCopy.fontSize = tNext
+          nexts.push(tCopy)
+        }
+      } else if (sel.kind === "sticky") {
+        var sCur = (isFinite(Number(sel.fontSize)) && Number(sel.fontSize) >= 10) ? Number(sel.fontSize) : 15
+        var sNext = Math.max(10, Math.min(48, Math.round(sCur + d)))
+        if (sNext !== sCur) {
+          prevs.push(Model.cloneItem(sel))
+          var sCopy = Model.cloneItem(sel)
+          sCopy.fontSize = sNext
+          nexts.push(sCopy)
+        }
+      } else if (sel.kind === "shape" && !Model.isConnectorShape(sel.shape) && sel.shape !== "frame") {
+        var rw = Math.abs(sel.x2 - sel.x1)
+        var rh = Math.abs(sel.y2 - sel.y1)
+        var autoFs = Math.max(12, Math.min(20, Math.round(Math.min(rw, rh) * 0.16)))
+        var cCur = (isFinite(Number(sel.fontSize)) && Number(sel.fontSize) >= 10) ? Number(sel.fontSize) : autoFs
+        var cNext = Math.max(10, Math.min(48, Math.round(cCur + d)))
+        if (cNext !== cCur) {
+          prevs.push(Model.cloneItem(sel))
+          var cCopy = Model.cloneItem(sel)
+          cCopy.fontSize = cNext
+          nexts.push(cCopy)
+        }
+      }
+    }
+    return root.applyBatchUpdates(prevs, nexts)
+  }
+
+  function setSelectedIds(ids) {
+    var clean = []
+    var seen = {}
+    if (Array.isArray(ids)) {
+      for (var i = 0; i < ids.length; i++) {
+        var id = String(ids[i] || "")
+        if (id && !seen[id]) {
+          seen[id] = true
+          clean.push(id)
+        }
+      }
+    }
+    root.selectedItemIds = clean
+    root.selectedItemId = clean.length > 0 ? clean[clean.length - 1] : ""
+    root.canvasRevision++
+  }
+
+  function selectItem(id) {
+    var sid = String(id || "")
+    root.setSelectedIds(sid ? [sid] : [])
+  }
+
+  function toggleSelectItem(id) {
+    var sid = String(id || "")
+    if (!sid) return
+    var next = root.selectedItemIds.slice()
+    var idx = next.indexOf(sid)
+    if (idx !== -1) next.splice(idx, 1)
+    else next.push(sid)
+    root.setSelectedIds(next)
+  }
+
+  function selectAllBoardItems() {
+    if (!root.whiteboardActive) return 0
+    var ids = []
+    for (var i = 0; i < root.boardItems.length; i++) {
+      if (root.boardItems[i] && root.boardItems[i].id) ids.push(root.boardItems[i].id)
+    }
+    if (ids.length > 0) root.activeTool = "cursor"
+    root.setSelectedIds(ids)
+    return ids.length
+  }
+
+  function isItemSelected(id) {
+    return !!id && root.selectedItemIds.indexOf(String(id)) !== -1
+  }
+
+  function selectedItemsList() {
+    var out = []
+    if (!Array.isArray(root.selectedItemIds) || root.selectedItemIds.length === 0) return out
+    var wanted = {}
+    for (var k = 0; k < root.selectedItemIds.length; k++) wanted[root.selectedItemIds[k]] = true
+    var list = root.activeItems
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && wanted[list[i].id]) out.push(list[i])
+    }
+    return out
+  }
+
+  function clearSelection() {
+    if (root.selectedItemIds.length === 0 && root.selectedItemId === "") return
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.canvasRevision++
+  }
+
+  function findItemById(id) {
+    if (!id) return null
+    var list = root.activeItems
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].id === id) return list[i]
+    }
+    return null
+  }
+
+  function setColor(colorId) {
+    var next = Model.normalizeColorId(colorId)
+    if (root.whiteboardActive && root.activeTool === "cursor" && root.selectedItemIds.length > 0) {
+      var sels = root.selectedItemsList()
+      var prevs = []
+      var nexts = []
+      var lastKind = ""
+      var lastTool = ""
+      for (var i = 0; i < sels.length; i++) {
+        var sel = sels[i]
+        if (sel && sel.kind !== "image") {
+          prevs.push(Model.cloneItem(sel))
+          var updated = Model.cloneItem(sel)
+          updated.colorId = next
+          nexts.push(updated)
+          lastKind = sel.kind
+          lastTool = sel.tool || ""
+        }
+      }
+      if (prevs.length > 0) {
+        root.applyBatchUpdates(prevs, nexts)
+        if (lastKind === "sticky") root.stickyColor = next
+        else if (lastKind === "stroke" && lastTool === "highlighter") root.highlighterColor = next
+        else root.penColor = next
+        return
+      }
+    }
+    if (root.activeTool === "highlighter") {
+      root.highlighterColor = next
+    } else if (root.activeTool === "laser") {
+      root.laserColor = next
+    } else if (root.activeTool === "sticky") {
+      root.stickyColor = next
+    } else {
+      root.penColor = next
+    }
+  }
+
+  function setToolWidth(tool, width) {
+    var normalized = Model.normalizeTool(tool)
+    if (normalized === "highlighter") {
+      root.highlighterWidth = Model.clampStrokeWidth("highlighter", width)
+    } else {
+      root.penWidth = Model.clampStrokeWidth("pen", width)
+    }
+  }
+
+  function setActiveWidth(width) {
+    if (root.activeTool === "eraser") {
+      root.eraserRadius = Model.clampEraserRadius(width)
+      return
+    }
+    root.setToolWidth(root.activeTool === "highlighter" ? "highlighter" : "pen", width)
+  }
+
+  function stepSize(delta) {
+    var d = Math.floor(Number(delta) || 0)
+    if (root.activeTool === "highlighter") {
+      root.highlighterWidth = Model.stepStrokeWidth("highlighter", root.highlighterWidth, d)
+    } else if (root.activeTool === "eraser") {
+      root.eraserRadius = Model.clampEraserRadius(root.eraserRadius + d * 4)
+    } else {
+      root.penWidth = Model.stepStrokeWidth("pen", root.penWidth, d)
+    }
+  }
+
+  function cycleSize() {
+    if (root.activeTool === "highlighter") {
+      root.highlighterWidth = Model.cycleStrokeWidth("highlighter", root.highlighterWidth)
+    } else if (root.activeTool === "eraser") {
+      root.eraserRadius = Model.cycleEraserRadius(root.eraserRadius)
+    } else {
+      root.penWidth = Model.cycleStrokeWidth("pen", root.penWidth)
+    }
+  }
+
+  function toggleBoardTheme() {
+    root.boardTheme = root.boardTheme === "light" ? "dark" : "light"
+    root.canvasRevision++
+    root.scheduleBoardSave()
+  }
+
+  function toggleBoardGrid() {
+    root.boardGrid = !root.boardGrid
+    root.scheduleBoardSave()
+  }
+
+  function pushDelta(isBoard, entry) {
+    var current = (isBoard ? root.boardUndo : root.screenUndo).slice()
+    current.push(entry)
+    if (current.length > Model.MAX_HISTORY) current.shift()
+    if (isBoard) {
+      root.boardUndo = current
+      root.boardRedo = []
+    } else {
+      root.screenUndo = current
+      root.screenRedo = []
+    }
+  }
+
+  function commitItem(rawItem) {
+    var copy = Model.cloneItem(rawItem)
+    if (!copy) return ""
+    if (copy.kind === "stroke" && copy.points.length > 2) {
+      copy.points = Model.simplifyPoints(copy.points, 0.6)
+    }
+    if (!copy.id) {
+      copy.id = root.allocateItemId()
+    }
+    var isBoard = root.whiteboardActive
+    var list = (isBoard ? root.boardItems : root.screenItems).slice()
+    if (list.length >= Model.MAX_ITEMS) list.shift()
+    list.push(copy)
+    if (isBoard) {
+      root.boardItems = list
+      root.scheduleBoardSave()
+    } else {
+      root.screenItems = list
+    }
+    root.pushDelta(isBoard, { op: "add", item: Model.cloneItem(copy) })
+    root.canvasRevision++
+    return copy.id
+  }
+
+  function commitStroke(stroke) {
+    if (!stroke) return ""
+    stroke.kind = "stroke"
+    return root.commitItem(stroke)
+  }
+
+  function createStickyAt(wx, wy) {
+    var item = {
+      kind: "sticky",
+      colorId: root.stickyColor,
+      x: wx - Model.STICKY_DEFAULT_W * 0.5,
+      y: wy - Model.STICKY_DEFAULT_H * 0.5,
+      w: Model.STICKY_DEFAULT_W,
+      h: Model.STICKY_DEFAULT_H,
+      text: ""
+    }
+    var id = root.commitItem(item)
+    root.selectItem(id)
+    return id
+  }
+
+  function createTextAt(wx, wy) {
+    var item = {
+      kind: "text",
+      colorId: root.penColor,
+      x: wx,
+      y: wy - Model.TEXT_DEFAULT_SIZE * 0.6,
+      fontSize: Model.TEXT_DEFAULT_SIZE,
+      text: ""
+    }
+    var id = root.commitItem(item)
+    root.selectItem(id)
+    return id
+  }
+
+  function duplicateSelected() {
+    if (!root.whiteboardActive || root.selectedItemIds.length === 0) return ""
+    var sels = root.selectedItemsList()
+    if (sels.length === 0) return ""
+    var offset = 24 / Math.max(0.2, root.boardZoom)
+    var created = []
+    var createdIds = []
+    var list = root.boardItems.slice()
+    for (var i = 0; i < sels.length; i++) {
+      var moved = Model.translateItem(sels[i], offset, offset)
+      if (!moved) continue
+      moved.id = root.allocateItemId()
+      if (list.length >= Model.MAX_ITEMS) list.shift()
+      list.push(moved)
+      created.push(Model.cloneItem(moved))
+      createdIds.push(moved.id)
+    }
+    if (created.length === 0) return ""
+    root.boardItems = list
+    root.scheduleBoardSave()
+    if (created.length === 1) {
+      root.pushDelta(true, { op: "add", item: created[0] })
+    } else {
+      root.pushDelta(true, { op: "addMany", items: created })
+    }
+    root.setSelectedIds(createdIds)
+    return createdIds[createdIds.length - 1]
+  }
+
+  function reorderSelected(toFront) {
+    if (!root.whiteboardActive || root.selectedItemIds.length === 0) return false
+    var list = root.boardItems.slice()
+    if (root.selectedItemIds.length === 1) {
+      var sid = root.selectedItemIds[0]
+      var fromIdx = -1
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].id === sid) {
+          fromIdx = i
+          break
+        }
+      }
+      if (fromIdx === -1) return false
+      var toIdx = toFront ? (list.length - 1) : 0
+      if (fromIdx === toIdx) return false
+      var moved = list.splice(fromIdx, 1)[0]
+      list.splice(toIdx, 0, moved)
+      root.boardItems = list
+      root.pushDelta(true, { op: "reorder", id: moved.id, fromIndex: fromIdx, toIndex: toIdx })
+      root.scheduleBoardSave()
+      root.canvasRevision++
+      return true
+    }
+    var wanted = {}
+    for (var k = 0; k < root.selectedItemIds.length; k++) wanted[root.selectedItemIds[k]] = true
+    var prevSnapshot = Model.cloneItems(list)
+    var picked = []
+    var rest = []
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && wanted[list[j].id]) picked.push(list[j])
+      else rest.push(list[j])
+    }
+    if (picked.length === 0) return false
+    var reordered = toFront ? rest.concat(picked) : picked.concat(rest)
+    root.boardItems = reordered
+    root.pushDelta(true, { op: "clear", items: prevSnapshot })
+    root.scheduleBoardSave()
+    root.canvasRevision++
+    return true
+  }
+
+  function bringSelectedToFront() {
+    return root.reorderSelected(true)
+  }
+
+  function sendSelectedToBack() {
+    return root.reorderSelected(false)
+  }
+
+  function insertImportedImages(imagesList, centerWX, centerWY) {
+    if (!Array.isArray(imagesList) || imagesList.length === 0) return 0
+    if (!root.whiteboardActive) root.setWhiteboard(true)
+    var z = Math.max(0.2, root.boardZoom)
+    var cx = isFinite(Number(centerWX)) ? Number(centerWX) : (root.boardViewWidth * 0.5 - root.boardPanX) / z
+    var cy = isFinite(Number(centerWY)) ? Number(centerWY) : (root.boardViewHeight * 0.5 - root.boardPanY) / z
+    var lastId = ""
+    var added = 0
+    for (var i = 0; i < imagesList.length; i++) {
+      var entry = imagesList[i]
+      if (!entry || !Model.isSafeImagePath(entry.path)) continue
+      var sz = Model.computeInitialImageSize(entry.w, entry.h, Model.IMAGE_MAX_INIT_DIM)
+      var worldW = Math.max(Model.IMAGE_MIN_SIZE, Model.round1(sz.w / z))
+      var worldH = Math.max(Model.IMAGE_MIN_SIZE, Model.round1(sz.h / z))
+      var stagger = i * (28 / z)
+      var imgItem = {
+        kind: "image",
+        path: entry.path,
+        x: cx - worldW * 0.5 + stagger,
+        y: cy - worldH * 0.5 + stagger,
+        w: worldW,
+        h: worldH,
+        naturalW: Math.max(1, Number(entry.w) || sz.w),
+        naturalH: Math.max(1, Number(entry.h) || sz.h)
+      }
+      var id = root.commitItem(imgItem)
+      if (id) {
+        lastId = id
+        added++
+      }
+    }
+    if (lastId) {
+      root.activeTool = "cursor"
+      root.selectItem(lastId)
+    }
+    return added
+  }
+
+  function pasteImageFromClipboard(targetWX, targetWY) {
+    if (pasteImgProc.running) return false
+    if (isFinite(Number(targetWX)) && isFinite(Number(targetWY))) {
+      root.hasPendingImgTarget = true
+      root.pendingImgTargetWX = Number(targetWX)
+      root.pendingImgTargetWY = Number(targetWY)
+    } else {
+      root.hasPendingImgTarget = false
+    }
+    pasteImgProc.command = ["/usr/bin/python3", root.helperScriptPath, "paste-image", root.assetsDir]
+    pasteImgProc.running = true
+    return true
+  }
+
+  function importImageFiles(paths, targetWX, targetWY) {
+    if (importImgProc.running || !Array.isArray(paths) || paths.length === 0) return false
+    var cleaned = []
+    for (var i = 0; i < paths.length; i++) {
+      var p = String(paths[i] || "").trim()
+      if (p) cleaned.push(p)
+    }
+    if (cleaned.length === 0) return false
+    if (isFinite(Number(targetWX)) && isFinite(Number(targetWY))) {
+      root.hasPendingImgTarget = true
+      root.pendingImgTargetWX = Number(targetWX)
+      root.pendingImgTargetWY = Number(targetWY)
+    } else {
+      root.hasPendingImgTarget = false
+    }
+    importImgProc.command = ["/usr/bin/python3", root.helperScriptPath, "import-image", root.assetsDir].concat(cleaned)
+    importImgProc.running = true
+    return true
+  }
+
+  function pickImagesFromDialog() {
+    if (filePickerProc.running) return false
+    root.pickingFile = true
+    root.filePickerMode = "portal"
+    filePickerProc.command = [
+      "omarchy-file-select",
+      "--title", "Insert image",
+      "--multiple",
+      "--extensions", "png jpg jpeg webp svg gif bmp"
+    ]
+    filePickerProc.running = true
+    return true
+  }
+
+  function buildExportStem() {
+    root.exportSeq = root.exportSeq + 1
+    var slug = Model.sanitizeBoardId(root.activeBoardName) || "board"
+    var d = new Date()
+    function pad2(n) { return n < 10 ? "0" + n : String(n) }
+    function pad3(n) { return n < 10 ? "00" + n : (n < 100 ? "0" + n : String(n)) }
+    var stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate())
+      + "-" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds())
+      + "-" + pad3(d.getMilliseconds()) + "-" + String(root.exportSeq)
+    return slug + "-" + stamp
+  }
+
+  function drainExportQueue() {
+    if (exportPostProc.running || root.exportQueue.length === 0) return
+    var q = root.exportQueue.slice()
+    var job = q.shift()
+    root.exportQueue = q
+    root.pendingExportMode = String(job.mode || "svg")
+    root.activeExportJobJson = JSON.stringify(job)
+    exportPostProc.running = true
+  }
+
+  function startBoardExport(mode) {
+    var m = mode === "png" ? "png" : "svg"
+    var stem = root.buildExportStem()
+    var outPath = root.exportDir + "/" + stem + (m === "png" ? ".png" : ".svg")
+    var bgHex = root.boardTheme === "light" ? "#F8F9FA" : String(Commons.Color.background)
+    var svg = Model.exportBoardSvg({
+      boardTheme: root.boardTheme,
+      boardGrid: root.boardGrid,
+      backgroundHex: bgHex,
+      items: root.boardItems
+    })
+    var q = root.exportQueue.slice()
+    q.push({ mode: m, outPath: outPath, scale: 2, svg: svg })
+    root.exportQueue = q
+    root.drainExportQueue()
+    return outPath
+  }
+
+  function exportBoardSvg() {
+    return root.startBoardExport("svg")
+  }
+
+  function exportBoardPng() {
+    return root.startBoardExport("png")
+  }
+
+  function moveItemsBy(ids, dx, dy) {
+    if (!Array.isArray(ids) || ids.length === 0 || (!dx && !dy)) return
+    var wanted = {}
+    for (var k = 0; k < ids.length; k++) wanted[String(ids[k])] = true
+    var isBoard = root.whiteboardActive
+    var list = (isBoard ? root.boardItems : root.screenItems).slice()
+    var changed = false
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && wanted[list[i].id]) {
+        list[i] = Model.translateItem(list[i], dx, dy)
+        changed = true
+      }
+    }
+    if (!changed) return
+    if (isBoard) root.boardItems = list
+    else root.screenItems = list
+    root.canvasRevision++
+  }
+
+  function moveItemBy(id, dx, dy) {
+    if (!id) return
+    root.moveItemsBy([id], dx, dy)
+  }
+
+  function commitItemsMove(ids, totalDx, totalDy) {
+    if (!Array.isArray(ids) || ids.length === 0) return
+    if (Math.abs(totalDx) < 0.5 && Math.abs(totalDy) < 0.5) return
+    var isBoard = root.whiteboardActive
+    if (ids.length === 1) {
+      root.pushDelta(isBoard, { op: "move", id: ids[0], dx: Model.round1(totalDx), dy: Model.round1(totalDy) })
+    } else {
+      root.pushDelta(isBoard, { op: "moveMany", ids: ids.slice(), dx: Model.round1(totalDx), dy: Model.round1(totalDy) })
+    }
+    if (isBoard) root.scheduleBoardSave()
+  }
+
+  function commitItemMove(id, totalDx, totalDy) {
+    if (!id) return
+    root.commitItemsMove([id], totalDx, totalDy)
+  }
+
+  function nudgeSelected(dx, dy) {
+    if (!root.whiteboardActive || root.selectedItemIds.length === 0) return false
+    var ids = root.selectedItemIds.slice()
+    root.moveItemsBy(ids, dx, dy)
+    root.commitItemsMove(ids, dx, dy)
+    return true
+  }
+
+  function replaceItemLive(id, updatedItem) {
+    var copy = Model.cloneItem(updatedItem)
+    if (!id || !copy) return
+    copy.id = id
+    var isBoard = root.whiteboardActive
+    var list = (isBoard ? root.boardItems : root.screenItems).slice()
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].id === id) {
+        list[i] = copy
+        break
+      }
+    }
+    if (isBoard) root.boardItems = list
+    else root.screenItems = list
+    root.canvasRevision++
+  }
+
+  function commitItemUpdate(id, prevItem, nextItem) {
+    var prev = Model.cloneItem(prevItem)
+    var next = Model.cloneItem(nextItem)
+    if (!id || !prev || !next) return
+    prev.id = id
+    next.id = id
+    root.replaceItemLive(id, next)
+    var isBoard = root.whiteboardActive
+    root.pushDelta(isBoard, { op: "update", id: id, prev: prev, next: next })
+    if (isBoard) root.scheduleBoardSave()
+  }
+
+  function deleteItemById(id, recordUndo) {
+    if (!id) return false
+    var shouldUndo = recordUndo !== false
+    var isBoard = root.whiteboardActive
+    var current = isBoard ? root.boardItems : root.screenItems
+    var removedEntries = []
+    var remaining = []
+    for (var i = 0; i < current.length; i++) {
+      if (current[i] && current[i].id === id) {
+        removedEntries.push({ index: i, item: Model.cloneItem(current[i]) })
+      } else {
+        remaining.push(current[i])
+      }
+    }
+    if (removedEntries.length === 0) return false
+    if (isBoard) {
+      root.boardItems = remaining
+      root.scheduleBoardSave()
+    } else {
+      root.screenItems = remaining
+    }
+    if (shouldUndo) {
+      root.pushDelta(isBoard, { op: "remove", entries: removedEntries })
+    }
+    if (root.isItemSelected(id)) {
+      root.setSelectedIds(root.selectedItemIds.filter(function(x) { return x !== id }))
+    } else {
+      root.canvasRevision++
+    }
+    return true
+  }
+
+  function deleteSelectedItems() {
+    if (!root.whiteboardActive || root.selectedItemIds.length === 0) return false
+    var wanted = {}
+    for (var k = 0; k < root.selectedItemIds.length; k++) wanted[root.selectedItemIds[k]] = true
+    var current = root.boardItems
+    var removedEntries = []
+    var remaining = []
+    for (var i = 0; i < current.length; i++) {
+      if (current[i] && wanted[current[i].id]) {
+        removedEntries.push({ index: i, item: Model.cloneItem(current[i]) })
+      } else {
+        remaining.push(current[i])
+      }
+    }
+    if (removedEntries.length === 0) return false
+    root.boardItems = remaining
+    root.pushDelta(true, { op: "remove", entries: removedEntries })
+    root.scheduleBoardSave()
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.canvasRevision++
+    return true
+  }
+
+  function beginEraseBatch() {
+    root.pendingEraseEntries = []
+  }
+
+  function eraseAt(wx, wy, radius) {
+    var isBoard = root.whiteboardActive
+    var current = isBoard ? root.boardItems : root.screenItems
+    if (!current || current.length === 0) return false
+    var remaining = []
+    var batch = root.pendingEraseEntries.slice()
+    var removed = false
+    for (var i = 0; i < current.length; i++) {
+      var cand = current[i]
+      var isProtected = !cand || cand.kind === "image" || (cand.kind === "shape" && cand.shape === "frame")
+      if (!isProtected && Model.itemHitTest(cand, wx, wy, radius)) {
+        batch.push({ index: i, item: Model.cloneItem(cand) })
+        if (root.isItemSelected(cand.id)) {
+          root.selectedItemIds = root.selectedItemIds.filter(function(x) { return x !== cand.id })
+          root.selectedItemId = root.selectedItemIds.length > 0 ? root.selectedItemIds[root.selectedItemIds.length - 1] : ""
+        }
+        removed = true
+      } else {
+        remaining.push(cand)
+      }
+    }
+    if (!removed) return false
+    root.pendingEraseEntries = batch
+    if (isBoard) {
+      root.boardItems = remaining
+      root.scheduleBoardSave()
+    } else {
+      root.screenItems = remaining
+    }
+    root.canvasRevision++
+    return true
+  }
+
+  function endEraseBatch() {
+    if (root.pendingEraseEntries.length > 0) {
+      root.pushDelta(root.whiteboardActive, { op: "remove", entries: root.pendingEraseEntries.slice() })
+      root.pendingEraseEntries = []
+    }
+  }
+
+  function undo() {
+    var isBoard = root.whiteboardActive
+    var undoStack = (isBoard ? root.boardUndo : root.screenUndo).slice()
+    if (undoStack.length === 0) return false
+    var redoStack = (isBoard ? root.boardRedo : root.screenRedo).slice()
+    var entry = undoStack.pop()
+    redoStack.push(entry)
+    if (redoStack.length > Model.MAX_HISTORY) redoStack.shift()
+    var nextItems = Model.applyHistoryEntry(isBoard ? root.boardItems : root.screenItems, entry, true)
+    if (isBoard) {
+      root.boardUndo = undoStack
+      root.boardRedo = redoStack
+      root.boardItems = nextItems
+      root.scheduleBoardSave()
+    } else {
+      root.screenUndo = undoStack
+      root.screenRedo = redoStack
+      root.screenItems = nextItems
+    }
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.canvasRevision++
+    return true
+  }
+
+  function redo() {
+    var isBoard = root.whiteboardActive
+    var redoStack = (isBoard ? root.boardRedo : root.screenRedo).slice()
+    if (redoStack.length === 0) return false
+    var undoStack = (isBoard ? root.boardUndo : root.screenUndo).slice()
+    var entry = redoStack.pop()
+    undoStack.push(entry)
+    if (undoStack.length > Model.MAX_HISTORY) undoStack.shift()
+    var nextItems = Model.applyHistoryEntry(isBoard ? root.boardItems : root.screenItems, entry, false)
+    if (isBoard) {
+      root.boardUndo = undoStack
+      root.boardRedo = redoStack
+      root.boardItems = nextItems
+      root.scheduleBoardSave()
+    } else {
+      root.screenUndo = undoStack
+      root.screenRedo = redoStack
+      root.screenItems = nextItems
+    }
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.canvasRevision++
+    return true
+  }
+
+  function clearActive() {
+    var isBoard = root.whiteboardActive
+    var current = isBoard ? root.boardItems : root.screenItems
+    if (!current || current.length === 0) return false
+    root.pushDelta(isBoard, { op: "clear", items: Model.cloneItems(current) })
+    if (isBoard) {
+      root.boardItems = []
+      root.scheduleBoardSave()
+    } else {
+      root.screenItems = []
+    }
+    root.selectedItemIds = []
+    root.selectedItemId = ""
+    root.canvasRevision++
+    return true
+  }
+
+  function setBoardViewport(w, h) {
+    var nw = Number(w) || 0
+    var nh = Number(h) || 0
+    if (nw > 0) root.boardViewWidth = nw
+    if (nh > 0) root.boardViewHeight = nh
+  }
+
+  function setBoardZoomAt(nextZoom, pivotX, pivotY) {
+    var clamped = Model.clampBoardZoom(nextZoom)
+    var px = isFinite(Number(pivotX)) ? Number(pivotX) : root.boardViewWidth * 0.5
+    var py = isFinite(Number(pivotY)) ? Number(pivotY) : root.boardViewHeight * 0.5
+    var pan = Model.computeZoomedPan(root.boardZoom, root.boardPanX, root.boardPanY, clamped, px, py)
+    root.boardZoom = clamped
+    root.boardPanX = pan.x
+    root.boardPanY = pan.y
+    root.canvasRevision++
+    root.scheduleBoardSave()
+  }
+
+  function setBoardPan(panX, panY) {
+    var pan = Model.clampBoardPan(panX, panY)
+    root.boardPanX = pan.x
+    root.boardPanY = pan.y
+    root.scheduleBoardSave()
+  }
+
+  function panBoardBy(dx, dy) {
+    root.setBoardPan(root.boardPanX + (Number(dx) || 0), root.boardPanY + (Number(dy) || 0))
+  }
+
+  function fitBoardToContent() {
+    var cam = Model.computeFitCamera(root.boardItems, root.boardViewWidth, root.boardViewHeight, 80)
+    root.boardZoom = cam.zoom
+    root.boardPanX = cam.panX
+    root.boardPanY = cam.panY
+    root.canvasRevision++
+    root.scheduleBoardSave()
+  }
+
+  function resetBoardCamera() {
+    root.boardZoom = 1.0
+    root.boardPanX = 0
+    root.boardPanY = 0
+    root.canvasRevision++
+    root.scheduleBoardSave()
+  }
+
+  function refreshZoom() {
+    if (zoomReadProc.running || zoomWriteProc.running) return
+    zoomReadProc.running = true
+  }
+
+  function zoomWriteCommand(factor) {
+    var formatted = Model.formatZoomValue(factor)
+    if (root.zoomWriteMode === "keyword") {
+      return ["hyprctl", "keyword", "cursor:zoom_factor", formatted]
+    }
+    var disableAa = root.crispIntegerZoom && Model.isIntegerZoom(factor)
+    return ["hyprctl", "eval", "hl.config({ cursor = { zoom_factor = " + formatted + ", zoom_disable_aa = " + (disableAa ? "true" : "false") + " } })"]
+  }
+
+  function applyCompositorZoom(factor) {
+    var clamped = Model.clampZoom(factor)
+    if (zoomWriteProc.running) {
+      root.hasPendingZoom = true
+      root.pendingZoomFactor = clamped
+      return
+    }
+    root.hasPendingZoom = false
+    zoomWriteProc.command = root.zoomWriteCommand(clamped)
+    zoomWriteProc.running = true
+  }
+
+  function setScreenZoom(factor) {
+    var clamped = Model.clampZoom(factor)
+    root.zoomFactor = clamped
+    if (!(root.overlayOpen && root.whiteboardActive)) {
+      root.applyCompositorZoom(clamped)
+    }
+  }
+
+  function setZoom(factor) {
+    if (root.overlayOpen && root.whiteboardActive) {
+      root.setBoardZoomAt(factor, root.boardViewWidth * 0.5, root.boardViewHeight * 0.5)
+      return
+    }
+    root.setScreenZoom(factor)
+  }
+
+  function zoomByFactor(mult, pivotX, pivotY) {
+    var m = Number(mult)
+    if (!isFinite(m) || m <= 0) return
+    if (root.overlayOpen && root.whiteboardActive) {
+      root.setBoardZoomAt(root.boardZoom * m, pivotX, pivotY)
+    } else {
+      root.setScreenZoom(root.zoomFactor * m)
+    }
+  }
+
+  function zoomIn(pivotX, pivotY) {
+    if (root.overlayOpen && root.whiteboardActive) {
+      root.setBoardZoomAt(Model.nextBoardZoomIn(root.boardZoom), pivotX, pivotY)
+      return
+    }
+    root.setScreenZoom(Model.nextZoomIn(root.zoomFactor))
+  }
+
+  function zoomOut(pivotX, pivotY) {
+    if (root.overlayOpen && root.whiteboardActive) {
+      root.setBoardZoomAt(Model.nextBoardZoomOut(root.boardZoom), pivotX, pivotY)
+      return
+    }
+    root.setScreenZoom(Model.nextZoomOut(root.zoomFactor))
+  }
+
+  function zoomReset() {
+    if (root.overlayOpen && root.whiteboardActive) {
+      root.resetBoardCamera()
+      return
+    }
+    root.setScreenZoom(Model.MIN_ZOOM)
+  }
+
+  function statusJson() {
+    return JSON.stringify({
+      overlayOpen: root.overlayOpen,
+      whiteboardActive: root.whiteboardActive,
+      activeBoardId: root.activeBoardId,
+      activeBoardName: root.activeBoardName,
+      boardCount: root.boardsList.length,
+      boardDirty: root.boardDirty,
+      boardTheme: root.boardTheme,
+      boardGrid: root.boardGrid,
+      activeTool: root.activeTool,
+      activeShape: root.activeShape,
+      activeShapeFill: root.activeShapeFill,
+      activeColor: root.activeColorId,
+      penWidth: root.penWidth,
+      highlighterWidth: root.highlighterWidth,
+      eraserRadius: root.eraserRadius,
+      zoomFactor: root.zoomFactor,
+      boardZoom: root.boardZoom,
+      boardPanX: root.boardPanX,
+      boardPanY: root.boardPanY,
+      effectiveZoom: root.effectiveZoom,
+      crispIntegerZoom: root.crispIntegerZoom,
+      spotlightLocked: root.spotlightLocked,
+      spotlightRadius: root.spotlightRadius,
+      strokeCount: root.strokeCount,
+      itemCount: root.strokeCount,
+      boardItemCount: root.boardItemCount,
+      boardLoaded: root.boardLoaded,
+      lastExportPath: root.lastExportPath,
+      canUndo: root.canUndo,
+      canRedo: root.canRedo
+    })
+  }
+
+  Component.onCompleted: {
+    ensureDirProc.running = true
+    root.refreshZoom()
+  }
+
+  Component.onDestruction: {
+    if (root.boardDirty) root.writeBoardNow()
+    if (root.zoomFactor > 1.01) {
+      Quickshell.execDetached(root.zoomWriteCommand(Model.MIN_ZOOM))
+    }
+  }
+
+  Process {
+    id: ensureDirProc
+    running: false
+    command: ["mkdir", "-p", root.boardsDir, root.assetsDir, root.exportDir]
+  }
+
+  FileView {
+    id: legacyBoardFile
+    path: root.legacyBoardFilePath
+    preload: true
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      root.legacyBoardText = text()
+      root.legacyBoardChecked = true
+      if (root.indexFileMissing && root.boardLoaded && root.activeBoardId === "default" && root.boardItems.length === 0) {
+        var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
+        if (parsedLegacy.ok && parsedLegacy.items.length > 0) {
+          root.loadBoardFromText(root.legacyBoardText)
+          root.indexFileMissing = false
+          root.saveBoardNow()
+        }
+      }
+    }
+    onLoadFailed: function(error) {
+      root.legacyBoardChecked = true
+    }
+  }
+
+  FileView {
+    id: indexFile
+    path: root.indexFilePath
+    preload: true
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      var parsed = Model.parseBoardIndex(text())
+      if (parsed.ok) {
+        root.boardsList = parsed.boards
+        root.activeBoardId = parsed.activeBoardId
+        root.boardSeqCounter = parsed.boards.length + 1
+        root.indexFileMissing = false
+      } else {
+        root.indexFileMissing = true
+      }
+      root.indexLoaded = true
+    }
+    onLoadFailed: function(error) {
+      root.indexFileMissing = true
+      root.indexLoaded = true
+    }
+  }
+
+  FileView {
+    id: boardFile
+    path: root.indexLoaded ? root.currentBoardFilePath : ""
+    preload: root.indexLoaded
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
+        root.pendingNewBoardId = ""
+        return
+      }
+      root.loadBoardFromText(text())
+    }
+    onLoadFailed: function(error) {
+      if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
+        root.pendingNewBoardId = ""
+        return
+      }
+      if (root.activeBoardId === "default" && root.indexFileMissing && root.legacyBoardText !== "") {
+        var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
+        if (parsedLegacy.ok) {
+          root.loadBoardFromText(root.legacyBoardText)
+          root.indexFileMissing = false
+          root.saveBoardNow()
+          return
+        }
+      }
+      root.resetEmptyBoardState()
+    }
+  }
+
+  Process {
+    id: exportPostProc
+    running: false
+    stdinEnabled: true
+    command: ["/usr/bin/python3", root.helperScriptPath, "export-stdin"]
+    stdout: StdioCollector {
+      id: exportPostStdout
+      waitForEnd: true
+    }
+    onStarted: {
+      if (root.activeExportJobJson !== "") {
+        var payload = root.activeExportJobJson + "\n"
+        root.activeExportJobJson = ""
+        exportPostProc.write(payload)
+      }
+    }
+    onExited: function(exitCode) {
+      var mode = root.pendingExportMode
+      root.pendingExportMode = ""
+      var out = String(exportPostStdout.text || "").trim()
+      var ok = false
+      try {
+        var parsed = JSON.parse(out)
+        if (exitCode === 0 && parsed && parsed.ok && parsed.path) {
+          root.lastExportPath = String(parsed.path)
+          var shortPath = root.lastExportPath.replace(root.homeDir, "~")
+          root.notifyDesktop(
+            mode === "png" ? "Exported lossless PNG" : "Exported vector SVG",
+            shortPath,
+            mode === "png" ? "\u{F021F}" : "\u{F0721}"
+          )
+          ok = true
+        }
+      } catch (e) {
+        // Fall through to failure notice.
+      }
+      if (!ok) {
+        root.notifyDesktop("Export failed", "Check ~/Pictures/Teach permissions", "\u{F0156}")
+      }
+      Qt.callLater(root.drainExportQueue)
+    }
+  }
+
+  Process {
+    id: pasteImgProc
+    running: false
+    stdout: StdioCollector {
+      id: pasteImgStdout
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      var out = String(pasteImgStdout.text || "").trim()
+      var hasTarget = root.hasPendingImgTarget
+      var tx = root.pendingImgTargetWX
+      var ty = root.pendingImgTargetWY
+      root.hasPendingImgTarget = false
+      if (exitCode !== 0 || !out) return
+      try {
+        var parsed = JSON.parse(out)
+        if (parsed && parsed.ok && parsed.path) {
+          root.insertImportedImages([parsed], hasTarget ? tx : undefined, hasTarget ? ty : undefined)
+        } else if (parsed && parsed.reason === "no_image") {
+          root.notifyDesktop("Clipboard has no image", "Copy a screenshot or image file first", "\u{F0976}")
+        }
+      } catch (e) {
+        // Ignore malformed helper output.
+      }
+    }
+  }
+
+  Process {
+    id: importImgProc
+    running: false
+    stdout: StdioCollector {
+      id: importImgStdout
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      var out = String(importImgStdout.text || "").trim()
+      var hasTarget = root.hasPendingImgTarget
+      var tx = root.pendingImgTargetWX
+      var ty = root.pendingImgTargetWY
+      root.hasPendingImgTarget = false
+      if (exitCode !== 0 || !out) return
+      try {
+        var parsed = JSON.parse(out)
+        if (parsed && parsed.ok && Array.isArray(parsed.images)) {
+          root.insertImportedImages(parsed.images, hasTarget ? tx : undefined, hasTarget ? ty : undefined)
+        }
+      } catch (e) {
+        // Ignore malformed helper output.
+      }
+    }
+  }
+
+  Process {
+    id: filePickerProc
+    running: false
+    stdout: StdioCollector {
+      id: filePickerStdout
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      if (root.filePickerMode === "portal" && exitCode === 2) {
+        root.filePickerMode = "zenity"
+        filePickerProc.command = [
+          "zenity",
+          "--file-selection",
+          "--title=Insert image",
+          "--multiple",
+          "--separator=\n",
+          "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.svg *.gif *.bmp"
+        ]
+        filePickerProc.running = true
+        return
+      }
+      root.pickingFile = false
+      if (exitCode !== 0) return
+      var raw = String(filePickerStdout.text || "")
+      var lines = raw.split(/\r?\n/)
+      var paths = []
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim()
+        if (line) paths.push(line)
+      }
+      if (paths.length > 0) {
+        root.importImageFiles(paths, undefined, undefined)
+      }
+    }
+  }
+
+  Process {
+    id: deleteBoardProc
+    running: false
+    command: []
+  }
+
+  Timer {
+    id: saveBoardTimer
+    interval: 600
+    repeat: false
+    onTriggered: root.writeBoardNow()
+  }
+
+  Timer {
+    id: saveFlashTimer
+    interval: 1100
+    repeat: false
+    onTriggered: root.saveFlash = false
+  }
+
+  Process {
+    id: zoomReadProc
+    running: false
+    command: ["hyprctl", "-j", "getoption", "cursor:zoom_factor"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (!zoomWriteProc.running && !root.hasPendingZoom && !(root.overlayOpen && root.whiteboardActive)) {
+          root.zoomFactor = Model.parseZoomOptionJson(text)
+        }
+      }
+    }
+  }
+
+  Process {
+    id: zoomWriteProc
+    running: false
+    command: []
+    stdout: StdioCollector {
+      id: zoomWriteStdout
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      var out = String(zoomWriteStdout.text || "").toLowerCase()
+      if (root.zoomWriteMode === "eval" && !root.zoomFallbackTried
+          && (exitCode !== 0 || out.indexOf("unknown request") !== -1)) {
+        root.zoomWriteMode = "keyword"
+        root.zoomFallbackTried = true
+        root.hasPendingZoom = false
+        zoomWriteProc.command = root.zoomWriteCommand(root.overlayOpen && root.whiteboardActive ? Model.MIN_ZOOM : root.zoomFactor)
+        zoomWriteProc.running = true
+        return
+      }
+      if (root.hasPendingZoom) {
+        var next = root.pendingZoomFactor
+        root.hasPendingZoom = false
+        zoomWriteProc.command = root.zoomWriteCommand(next)
+        zoomWriteProc.running = true
+      }
+    }
+  }
+
+  Timer {
+    id: overlayCloseTimer
+    interval: 295
+    repeat: false
+    onTriggered: root.overlayClosing = false
+  }
+
+  Loader {
+    id: overlayLoader
+    active: (root.overlayOpen || root.overlayClosing) && !root.sessionLocked
+    source: Qt.resolvedUrl("TeachOverlay.qml")
+    onLoaded: {
+      if (item) {
+        item.service = root
+        item.catalog = strings
+      }
+    }
+  }
+
+  Commons.ShellIpc {
+    target: "io.github.omar-ayman-ali.teach"
+
+    function toggle(): string {
+      root.toggleOverlay()
+      return "ok"
+    }
+
+    function open(): string {
+      return root.openOverlay(undefined, undefined) ? "ok" : "locked"
+    }
+
+    function close(): string {
+      root.closeOverlay()
+      return "ok"
+    }
+
+    function whiteboard(): string {
+      root.toggleWhiteboard()
+      return "ok"
+    }
+
+    function tool(name: string): string {
+      root.setTool(name)
+      return root.activeTool
+    }
+
+    function shape(name: string): string {
+      root.setShape(name)
+      return root.activeShape
+    }
+
+    function fill(mode: string): string {
+      root.setShapeFill(mode)
+      return root.activeShapeFill
+    }
+
+    function color(value: string): string {
+      root.setColor(value)
+      return root.activeColorId
+    }
+
+    function size(value: string): string {
+      root.setActiveWidth(Number(value))
+      return String(root.activeTool === "eraser" ? root.eraserRadius : root.activeToolWidth)
+    }
+
+    function addImage(path: string): string {
+      return root.importImageFiles([path], undefined, undefined) ? "ok" : "invalid"
+    }
+
+    function pasteImage(): string {
+      return root.pasteImageFromClipboard(undefined, undefined) ? "ok" : "busy"
+    }
+
+    function save(): string {
+      return root.saveBoardNow() ? "saved" : "not_loaded"
+    }
+
+    function newBoard(name: string): string {
+      return root.createBoard(name)
+    }
+
+    function switchBoard(id: string): string {
+      return root.switchBoard(id) ? "ok" : "not_found"
+    }
+
+    function deleteBoard(id: string): string {
+      return root.deleteBoard(id) ? "ok" : "cannot_delete"
+    }
+
+    function boards(): string {
+      return JSON.stringify({ activeBoardId: root.activeBoardId, boards: root.boardsList })
+    }
+
+    function exportSvg(): string {
+      return root.exportBoardSvg()
+    }
+
+    function exportPng(): string {
+      return root.exportBoardPng()
+    }
+
+    function spotlight(): string {
+      root.toggleSpotlight()
+      return root.spotlightLocked ? "on" : "off"
+    }
+
+    function fit(): string {
+      root.fitBoardToContent()
+      return Model.formatZoomValue(root.boardZoom)
+    }
+
+    function zoomIn(): string {
+      root.zoomIn(undefined, undefined)
+      return Model.formatZoomValue(root.effectiveZoom)
+    }
+
+    function zoomOut(): string {
+      root.zoomOut(undefined, undefined)
+      return Model.formatZoomValue(root.effectiveZoom)
+    }
+
+    function zoomReset(): string {
+      root.zoomReset()
+      return Model.formatZoomValue(root.effectiveZoom)
+    }
+
+    function clear(): string {
+      root.clearActive()
+      return "ok"
+    }
+
+    function status(): string {
+      return root.statusJson()
+    }
+  }
+}

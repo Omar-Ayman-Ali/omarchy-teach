@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.omar-ayman-ali.teach",
+  "name": "Teach",
+  "version": "1.0.0",
+  "author": "Omar Ali",
+  "license": "MIT",
+  "description": "Teaching toolkit for Omarchy: pen, highlighter, fading laser, spotlight, Hyprland zoom, and Miro-style infinite whiteboard with full shapes, connectors, frames, lossless images, multi-board save, and SVG/PNG export.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Teach",
+    "description": "Screen annotations, laser pointer, zoom controls, and whiteboard from the Omarchy bar",
+    "category": "Tools",
+    "aliases": [
+      "teach",
+      "whiteboard",
+      "draw",
+      "annotate",
+      "laser",
+      "highlighter",
+      "pen",
+      "zoom",
+      "present"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "defaultBoardTheme": "light",
+      "showBoardGrid": true,
+      "showZoomOnBar": true,
+      "resetZoomOnClose": true,
+      "crispIntegerZoom": true,
+      "spotlightRadius": 135,
+      "spotlightDimPercent": 82
+    },
+    "schema": [
+      {
+        "key": "defaultBoardTheme",
+        "type": "enum",
+        "label": "Default whiteboard theme",
+        "description": "Initial backdrop polarity when opening the whiteboard (light or dark).",
+        "options": [
+          "light",
+          "dark"
+        ],
+        "defaultValue": "light"
+      },
+      {
+        "key": "showBoardGrid",
+        "type": "boolean",
+        "label": "Show dot grid on whiteboard",
+        "description": "Draw a subtle alignment dot grid on the whiteboard backdrop.",
+        "defaultValue": true
+      },
+      {
+        "key": "showZoomOnBar",
+        "type": "boolean",
+        "label": "Show zoom factor on bar",
+        "description": "Display the active Hyprland zoom factor beside the bar icon while zoomed in.",
+        "defaultValue": true
+      },
+      {
+        "key": "resetZoomOnClose",
+        "type": "boolean",
+        "label": "Reset zoom on close",
+        "description": "Automatically reset Hyprland cursor zoom to 1.0x when closing the teaching overlay.",
+        "defaultValue": true
+      },
+      {
+        "key": "crispIntegerZoom",
+        "type": "boolean",
+        "label": "Crisp integer desktop zoom",
+        "description": "Disable bilinear antialiasing blur at integer desktop zoom steps (2x–5x) for sharper text and pixels.",
+        "defaultValue": true
+      },
+      {
+        "key": "spotlightRadius",
+        "type": "integer",
+        "label": "Default spotlight radius (px)",
+        "description": "Starting radius of the mouse spotlight circle when holding Ctrl or toggling Spotlight.",
+        "min": 45,
+        "max": 450,
+        "step": 15,
+        "defaultValue": 135
+      },
+      {
+        "key": "spotlightDimPercent",
+        "type": "integer",
+        "label": "Spotlight darkness (%)",
+        "description": "Opacity of the darkened screen area outside the spotlight circle.",
+        "min": 30,
+        "max": 96,
+        "step": 2,
+        "defaultValue": 82
+      }
+    ]
+  }
+}
