@@ -30,12 +30,22 @@ Item {
   property real spotlightDim: Model.SPOTLIGHT_DEFAULT_DIM
   property bool settingsApplied: false
 
+  // Resource limits matching teach_io.py
+  readonly property int maxPendingExports: 4
+  readonly property int maxExportSvgBytes: 20 * 1024 * 1024
+  readonly property int maxExportJobBytes: 24 * 1024 * 1024
+  readonly property int maxPendingExportBytes: 24 * 1024 * 1024
+
   // Multi-board persistence state
   property bool indexLoaded: false
   property bool indexFileMissing: false
+  property bool indexWritable: false
+  property string indexLoadError: ""
   property string legacyBoardText: ""
   property bool legacyBoardChecked: false
   property bool boardLoaded: false
+  property bool boardWritable: false
+  property string boardLoadError: ""
   property bool boardDirty: false
   property bool saveFlash: false
   property string activeBoardId: "default"
@@ -220,29 +230,55 @@ Item {
   }
 
   function writeIndexNow() {
-    if (!root.indexLoaded) return
+    if (!root.indexLoaded || !root.indexWritable) return false
     var payload = Model.serializeBoardIndex({
       activeBoardId: root.activeBoardId,
       boards: root.boardsList
     })
     indexFile.setText(payload)
+    root.indexFileMissing = false
+    return true
   }
 
-  function loadBoardFromText(raw) {
-    var parsed = Model.parseBoardState(raw)
-    root.boardLoaded = true
+  function markBoardUnreadable(reason) {
+    saveBoardTimer.stop()
+    root.boardDirty = false
+    root.boardLoaded = false
+    root.boardWritable = false
+    root.boardLoadError = String(reason || "unreadable")
+    root.boardTheme = root.defaultBoardTheme
+    root.boardGrid = root.showBoardGrid
+    root.boardZoom = 1.0
+    root.boardPanX = 0
+    root.boardPanY = 0
+    root.boardItems = []
     root.boardUndo = []
     root.boardRedo = []
     root.selectedItemIds = []
     root.selectedItemId = ""
+    root.canvasRevision++
+    root.notifyDesktop(
+      "Board file unreadable",
+      "Preserving existing " + root.activeBoardId + ".json (" + root.boardLoadError + ")",
+      "\u{F0156}"
+    )
+  }
+
+  function loadBoardFromText(raw) {
+    var parsed = Model.parseBoardState(raw)
     if (!parsed.ok) {
-      root.boardItems = []
-      root.boardZoom = 1.0
-      root.boardPanX = 0
-      root.boardPanY = 0
-      root.canvasRevision++
-      return
+      root.markBoardUnreadable("invalid")
+      return false
     }
+    saveBoardTimer.stop()
+    root.boardDirty = false
+    root.boardLoaded = true
+    root.boardWritable = true
+    root.boardLoadError = ""
+    root.boardUndo = []
+    root.boardRedo = []
+    root.selectedItemIds = []
+    root.selectedItemId = ""
     root.boardTheme = parsed.boardTheme
     root.boardGrid = parsed.boardGrid
     root.boardZoom = parsed.camera.zoom
@@ -252,9 +288,12 @@ Item {
     root.syncSequenceFromItems(parsed.items)
     root.updateActiveBoardMeta()
     root.canvasRevision++
+    return true
   }
 
   function resetEmptyBoardState() {
+    saveBoardTimer.stop()
+    root.boardDirty = false
     root.boardTheme = root.defaultBoardTheme
     root.boardGrid = root.showBoardGrid
     root.boardZoom = 1.0
@@ -266,17 +305,19 @@ Item {
     root.selectedItemIds = []
     root.selectedItemId = ""
     root.boardLoaded = true
+    root.boardWritable = true
+    root.boardLoadError = ""
     root.canvasRevision++
   }
 
   function scheduleBoardSave() {
-    if (!root.boardLoaded) return
+    if (!root.boardLoaded || !root.boardWritable) return
     root.boardDirty = true
     saveBoardTimer.restart()
   }
 
   function writeBoardNow() {
-    if (!root.boardLoaded || !root.boardDirty) return
+    if (!root.boardLoaded || !root.boardWritable || !root.boardDirty) return false
     saveBoardTimer.stop()
     root.boardDirty = false
     root.updateActiveBoardMeta()
@@ -292,10 +333,20 @@ Item {
     })
     boardFile.setText(payload)
     root.writeIndexNow()
+    return true
   }
 
   function saveBoardNow() {
-    if (!root.boardLoaded) return false
+    if (!root.boardLoaded || !root.boardWritable) {
+      if (root.boardLoadError !== "") {
+        root.notifyDesktop(
+          "Board is read-only",
+          "Preserving existing " + root.activeBoardId + ".json (" + root.boardLoadError + ")",
+          "\u{F0156}"
+        )
+      }
+      return false
+    }
     root.boardDirty = true
     root.writeBoardNow()
     root.saveFlash = true
@@ -304,6 +355,14 @@ Item {
   }
 
   function createBoard(requestedName) {
+    if (!root.indexLoaded || !root.indexWritable) {
+      root.notifyDesktop(
+        "Board index is read-only",
+        "Preserving existing index.json (" + (root.indexLoadError || "not_loaded") + ")",
+        "\u{F0156}"
+      )
+      return ""
+    }
     if (root.boardDirty) root.writeBoardNow()
     var cleanName = Model.sanitizeBoardName(requestedName, "Board " + String(root.boardSeqCounter))
     root.boardSeqCounter = root.boardSeqCounter + 1
@@ -322,12 +381,13 @@ Item {
     root.boardRedo = []
     root.selectedItemIds = []
     root.selectedItemId = ""
-    root.boardLoaded = true
+    saveBoardTimer.stop()
+    root.boardDirty = false
+    root.boardLoaded = false
+    root.boardWritable = false
+    root.boardLoadError = ""
     root.activeBoardId = newId
     root.canvasRevision++
-    Qt.callLater(function() {
-      root.saveBoardNow()
-    })
     return newId
   }
 
@@ -343,8 +403,12 @@ Item {
     }
     if (!found) return false
     if (root.boardDirty) root.writeBoardNow()
+    saveBoardTimer.stop()
+    root.boardDirty = false
     root.pendingNewBoardId = ""
     root.boardLoaded = false
+    root.boardWritable = false
+    root.boardLoadError = ""
     root.selectedItemIds = []
     root.selectedItemId = ""
     root.boardUndo = []
@@ -355,6 +419,14 @@ Item {
   }
 
   function renameBoard(boardId, newName) {
+    if (!root.indexLoaded || !root.indexWritable) {
+      root.notifyDesktop(
+        "Board index is read-only",
+        "Preserving existing index.json (" + (root.indexLoadError || "not_loaded") + ")",
+        "\u{F0156}"
+      )
+      return false
+    }
     var bid = Model.sanitizeBoardId(boardId || root.activeBoardId)
     var clean = Model.sanitizeBoardName(newName, "")
     if (!bid || !clean) return false
@@ -381,6 +453,14 @@ Item {
   }
 
   function deleteBoard(boardId) {
+    if (!root.indexLoaded || !root.indexWritable) {
+      root.notifyDesktop(
+        "Board index is read-only",
+        "Preserving existing index.json (" + (root.indexLoadError || "not_loaded") + ")",
+        "\u{F0156}"
+      )
+      return false
+    }
     var bid = Model.sanitizeBoardId(boardId)
     if (!bid || !Array.isArray(root.boardsList) || root.boardsList.length <= 1) return false
     var remaining = []
@@ -397,6 +477,8 @@ Item {
       root.boardDirty = false
       root.pendingNewBoardId = ""
       root.boardLoaded = false
+      root.boardWritable = false
+      root.boardLoadError = ""
       root.selectedItemIds = []
       root.selectedItemId = ""
       root.boardUndo = []
@@ -1105,18 +1187,54 @@ Item {
     return slug + "-" + stamp
   }
 
+  function utf8ByteLength(value) {
+    var s = String(value === undefined || value === null ? "" : value)
+    var total = 0
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i)
+      if (code < 0x80) {
+        total += 1
+      } else if (code < 0x800) {
+        total += 2
+      } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) {
+        var next = s.charCodeAt(i + 1)
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          total += 4
+          i++
+        } else {
+          total += 3
+        }
+      } else {
+        total += 3
+      }
+    }
+    return total
+  }
+
+  function pendingExportBytes() {
+    var total = 0
+    for (var i = 0; i < root.exportQueue.length; i++) {
+      total += Number(root.exportQueue[i].bytes) || 0
+    }
+    return total
+  }
+
   function drainExportQueue() {
     if (exportPostProc.running || root.exportQueue.length === 0) return
     var q = root.exportQueue.slice()
     var job = q.shift()
     root.exportQueue = q
     root.pendingExportMode = String(job.mode || "svg")
-    root.activeExportJobJson = JSON.stringify(job)
+    root.activeExportJobJson = String(job.json || "")
     exportPostProc.running = true
   }
 
   function startBoardExport(mode) {
     var m = mode === "png" ? "png" : "svg"
+    if (root.exportQueue.length >= root.maxPendingExports) {
+      root.notifyDesktop("Export busy", "Too many pending exports, try again shortly", "\u{F0156}")
+      return ""
+    }
     var stem = root.buildExportStem()
     var outPath = root.exportDir + "/" + stem + (m === "png" ? ".png" : ".svg")
     var bgHex = root.boardTheme === "light" ? "#F8F9FA" : String(Commons.Color.background)
@@ -1126,8 +1244,22 @@ Item {
       backgroundHex: bgHex,
       items: root.boardItems
     })
+    if (svg.length > root.maxExportSvgBytes || (svg.length * 3 > root.maxExportSvgBytes && root.utf8ByteLength(svg) > root.maxExportSvgBytes)) {
+      root.notifyDesktop("Export failed", "Board SVG exceeds the 20 MB limit", "\u{F0156}")
+      return ""
+    }
+    var jobJson = JSON.stringify({ mode: m, outPath: outPath, scale: 2, svg: svg })
+    var jobBytes = root.utf8ByteLength(jobJson)
+    if (jobBytes > root.maxExportJobBytes) {
+      root.notifyDesktop("Export failed", "Export request exceeds the 24 MB limit", "\u{F0156}")
+      return ""
+    }
+    if (root.pendingExportBytes() + jobBytes > root.maxPendingExportBytes) {
+      root.notifyDesktop("Export busy", "Pending export queue is full, try again shortly", "\u{F0156}")
+      return ""
+    }
     var q = root.exportQueue.slice()
-    q.push({ mode: m, outPath: outPath, scale: 2, svg: svg })
+    q.push({ mode: m, outPath: outPath, bytes: jobBytes, json: jobJson })
     root.exportQueue = q
     root.drainExportQueue()
     return outPath
@@ -1538,6 +1670,11 @@ Item {
       itemCount: root.strokeCount,
       boardItemCount: root.boardItemCount,
       boardLoaded: root.boardLoaded,
+      boardWritable: root.boardWritable,
+      boardLoadError: root.boardLoadError,
+      indexWritable: root.indexWritable,
+      indexLoadError: root.indexLoadError,
+      pendingExports: root.exportQueue.length,
       lastExportPath: root.lastExportPath,
       canUndo: root.canUndo,
       canRedo: root.canRedo
@@ -1571,7 +1708,7 @@ Item {
     onLoaded: {
       root.legacyBoardText = text()
       root.legacyBoardChecked = true
-      if (root.indexFileMissing && root.boardLoaded && root.activeBoardId === "default" && root.boardItems.length === 0) {
+      if (root.indexFileMissing && root.boardLoaded && root.boardWritable && root.activeBoardId === "default" && root.boardItems.length === 0) {
         var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
         if (parsedLegacy.ok && parsedLegacy.items.length > 0) {
           root.loadBoardFromText(root.legacyBoardText)
@@ -1581,7 +1718,11 @@ Item {
       }
     }
     onLoadFailed: function(error) {
+      root.legacyBoardText = ""
       root.legacyBoardChecked = true
+      if (error !== FileViewError.FileNotFound) {
+        console.warn("Teach: legacy board.json unreadable:", FileViewError.toString(error))
+      }
     }
   }
 
@@ -1599,14 +1740,43 @@ Item {
         root.activeBoardId = parsed.activeBoardId
         root.boardSeqCounter = parsed.boards.length + 1
         root.indexFileMissing = false
+        root.indexWritable = true
+        root.indexLoadError = ""
       } else {
-        root.indexFileMissing = true
+        root.indexFileMissing = false
+        root.indexWritable = false
+        root.indexLoadError = "invalid"
+        root.notifyDesktop(
+          "Board index unreadable",
+          "Preserving existing index.json (invalid format)",
+          "\u{F0156}"
+        )
       }
       root.indexLoaded = true
     }
     onLoadFailed: function(error) {
-      root.indexFileMissing = true
+      if (error === FileViewError.FileNotFound) {
+        root.indexFileMissing = true
+        root.indexWritable = true
+        root.indexLoadError = ""
+      } else {
+        root.indexFileMissing = false
+        root.indexWritable = false
+        root.indexLoadError = FileViewError.toString(error)
+        root.notifyDesktop(
+          "Board index unreadable",
+          "Preserving existing index.json (" + root.indexLoadError + ")",
+          "\u{F0156}"
+        )
+      }
       root.indexLoaded = true
+    }
+    onSaveFailed: function(error) {
+      root.notifyDesktop(
+        "Board index save failed",
+        "Could not write index.json (" + FileViewError.toString(error) + ")",
+        "\u{F0156}"
+      )
     }
   }
 
@@ -1620,25 +1790,44 @@ Item {
     onLoaded: {
       if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
         root.pendingNewBoardId = ""
+        if (root.loadBoardFromText(text())) {
+          root.writeIndexNow()
+        }
         return
       }
       root.loadBoardFromText(text())
     }
     onLoadFailed: function(error) {
-      if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
-        root.pendingNewBoardId = ""
-        return
-      }
-      if (root.activeBoardId === "default" && root.indexFileMissing && root.legacyBoardText !== "") {
-        var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
-        if (parsedLegacy.ok) {
-          root.loadBoardFromText(root.legacyBoardText)
-          root.indexFileMissing = false
+      if (error === FileViewError.FileNotFound) {
+        if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
+          root.pendingNewBoardId = ""
+          root.resetEmptyBoardState()
           root.saveBoardNow()
           return
         }
+        if (root.activeBoardId === "default" && root.indexFileMissing && root.legacyBoardText !== "") {
+          var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
+          if (parsedLegacy.ok) {
+            root.loadBoardFromText(root.legacyBoardText)
+            root.indexFileMissing = false
+            root.saveBoardNow()
+            return
+          }
+        }
+        root.resetEmptyBoardState()
+        return
       }
-      root.resetEmptyBoardState()
+      if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
+        root.pendingNewBoardId = ""
+      }
+      root.markBoardUnreadable(FileViewError.toString(error))
+    }
+    onSaveFailed: function(error) {
+      root.notifyDesktop(
+        "Board save failed",
+        "Could not write " + root.activeBoardId + ".json (" + FileViewError.toString(error) + ")",
+        "\u{F0156}"
+      )
     }
   }
 
@@ -1661,8 +1850,10 @@ Item {
     onExited: function(exitCode) {
       var mode = root.pendingExportMode
       root.pendingExportMode = ""
+      root.activeExportJobJson = ""
       var out = String(exportPostStdout.text || "").trim()
       var ok = false
+      var errCode = ""
       try {
         var parsed = JSON.parse(out)
         if (exitCode === 0 && parsed && parsed.ok && parsed.path) {
@@ -1674,12 +1865,17 @@ Item {
             mode === "png" ? "\u{F021F}" : "\u{F0721}"
           )
           ok = true
+        } else if (parsed && parsed.error) {
+          errCode = String(parsed.error)
         }
       } catch (e) {
         // Fall through to failure notice.
       }
       if (!ok) {
-        root.notifyDesktop("Export failed", "Check ~/Pictures/Teach permissions", "\u{F0156}")
+        var detail = "Check ~/Pictures/Teach permissions"
+        if (errCode === "image_too_large") detail = "An embedded image exceeds the 20 MB limit"
+        else if (errCode === "export_too_large") detail = "Export exceeds the size limit"
+        root.notifyDesktop("Export failed", detail, "\u{F0156}")
       }
       Qt.callLater(root.drainExportQueue)
     }
@@ -1703,6 +1899,10 @@ Item {
         var parsed = JSON.parse(out)
         if (parsed && parsed.ok && parsed.path) {
           root.insertImportedImages([parsed], hasTarget ? tx : undefined, hasTarget ? ty : undefined)
+        } else if (parsed && parsed.reason === "image_too_large") {
+          root.notifyDesktop("Image too large", "Maximum supported image size is 20 MB", "\u{F0156}")
+        } else if (parsed && parsed.reason === "clipboard_too_large") {
+          root.notifyDesktop("Clipboard data too large", "Could not read oversized clipboard metadata", "\u{F0156}")
         } else if (parsed && parsed.reason === "no_image") {
           root.notifyDesktop("Clipboard has no image", "Copy a screenshot or image file first", "\u{F0976}")
         }
@@ -1730,6 +1930,14 @@ Item {
         var parsed = JSON.parse(out)
         if (parsed && parsed.ok && Array.isArray(parsed.images)) {
           root.insertImportedImages(parsed.images, hasTarget ? tx : undefined, hasTarget ? ty : undefined)
+          if (parsed.skippedTooLarge > 0) {
+            root.notifyDesktop("Some images skipped", String(parsed.skippedTooLarge) + " exceeded the 20 MB limit", "\u{F0156}")
+          }
+          if (parsed.skippedLimit > 0) {
+            root.notifyDesktop("Import batch capped", "Skipped " + String(parsed.skippedLimit) + " extra files (max 32 at once)", "\u{F0156}")
+          }
+        } else if (parsed && parsed.reason === "image_too_large") {
+          root.notifyDesktop("Image too large", "Maximum supported image size is 20 MB", "\u{F0156}")
         }
       } catch (e) {
         // Ignore malformed helper output.
@@ -1910,7 +2118,7 @@ Item {
     }
 
     function save(): string {
-      return root.saveBoardNow() ? "saved" : "not_loaded"
+      return root.saveBoardNow() ? "saved" : (root.boardLoadError ? "read_only" : "not_loaded")
     }
 
     function newBoard(name: string): string {

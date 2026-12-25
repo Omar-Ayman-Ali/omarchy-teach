@@ -7,13 +7,28 @@ import json
 import mimetypes
 import os
 import re
+import selectors
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_CLIPBOARD_META_BYTES = 64 * 1024
+MAX_SVG_INPUT_BYTES = 20 * 1024 * 1024
+MAX_EMBEDDED_SVG_BYTES = 64 * 1024 * 1024
+MAX_EXPORT_JOB_BYTES = 24 * 1024 * 1024
+MAX_IMPORT_BATCH = 32
+IO_CHUNK_BYTES = 64 * 1024
+
+
+class LimitExceededError(ValueError):
+    """Raised when an input, clipboard stream, or export exceeds configured byte limits."""
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".bmp"}
 MIME_EXT_MAP = [
@@ -39,6 +54,122 @@ FILE_HREF_RE = re.compile(r'href="(file://[^"]+)"')
 def emit(payload, code=0):
     sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
     return code
+
+
+def read_file_bounded(path, max_bytes, error_code="too_large"):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    f = None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not_a_regular_file")
+        if st.st_size > max_bytes:
+            raise LimitExceededError(error_code)
+        f = os.fdopen(fd, "rb")
+        fd = -1
+        chunks = []
+        total = 0
+        while True:
+            remaining = (max_bytes + 1) - total
+            chunk = f.read(min(IO_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise LimitExceededError(error_code)
+        return b"".join(chunks)
+    finally:
+        if f is not None:
+            f.close()
+        elif fd >= 0:
+            os.close(fd)
+
+
+def read_text_bounded(path, max_bytes, error_code="export_too_large"):
+    return read_file_bounded(path, max_bytes, error_code=error_code).decode("utf-8")
+
+
+def read_stdin_line_bounded(stream, max_bytes, error_code="export_too_large"):
+    chunks = []
+    total = 0
+    while True:
+        remaining = (max_bytes + 1) - total
+        chunk = stream.readline(min(IO_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise LimitExceededError(error_code)
+        if chunk.endswith(b"\n"):
+            break
+    return b"".join(chunks).decode("utf-8")
+
+
+def run_capture_bounded(cmd, max_bytes, timeout_s):
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    sel = selectors.DefaultSelector()
+    chunks = []
+    total = 0
+    deadline = time.monotonic() + timeout_s
+    try:
+        stdout_fd = proc.stdout.fileno()
+        os.set_blocking(stdout_fd, False)
+        sel.register(stdout_fd, selectors.EVENT_READ)
+        eof = False
+        while not eof:
+            remaining_t = deadline - time.monotonic()
+            if remaining_t <= 0:
+                proc.kill()
+                proc.wait(timeout=2)
+                return None, b"", "timeout"
+            events = sel.select(timeout=remaining_t)
+            if not events:
+                proc.kill()
+                proc.wait(timeout=2)
+                return None, b"", "timeout"
+            while True:
+                to_read = min(IO_CHUNK_BYTES, (max_bytes + 1) - total)
+                try:
+                    chunk = os.read(stdout_fd, to_read)
+                except BlockingIOError:
+                    break
+                except InterruptedError:
+                    continue
+                if not chunk:
+                    eof = True
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > max_bytes:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                    return None, b"", "too_large"
+        wait_timeout = max(0.5, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=wait_timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+            return None, b"", "timeout"
+        return rc, b"".join(chunks), ""
+    finally:
+        sel.close()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def parse_svg_number(value):
@@ -127,8 +258,8 @@ def detect_dimensions_stdlib(path):
                     if w > 0 and h > 0:
                         return w, h
         elif ext == ".svg":
-            tree = ET.parse(path)
-            root = tree.getroot()
+            svg_bytes = read_file_bounded(path, MAX_SVG_INPUT_BYTES, error_code="image_too_large")
+            root = ET.fromstring(svg_bytes)
             vb = root.attrib.get("viewBox") or root.attrib.get("viewbox")
             if vb:
                 parts = re.split(r"[\s,]+", vb.strip())
@@ -171,6 +302,8 @@ def detect_dimensions(path):
 
 
 def write_dedup_asset(assets_dir, raw_bytes, ext):
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise LimitExceededError("image_too_large")
     os.makedirs(assets_dir, exist_ok=True)
     digest = hashlib.sha256(raw_bytes).hexdigest()[:16]
     dest = os.path.join(assets_dir, f"img_{digest}{ext}")
@@ -193,20 +326,21 @@ def write_dedup_asset(assets_dir, raw_bytes, ext):
 def copy_image_to_assets(assets_dir, src_path, index=0):
     real = os.path.realpath(src_path)
     if not os.path.isfile(real):
-        return None
+        return None, ""
     ext = os.path.splitext(real)[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
-        return None
+        return None, ""
     try:
-        with open(real, "rb") as f:
-            raw_bytes = f.read()
+        raw_bytes = read_file_bounded(real, MAX_IMAGE_BYTES, error_code="image_too_large")
+    except LimitExceededError:
+        return None, "image_too_large"
     except OSError:
-        return None
+        return None, ""
     if not raw_bytes:
-        return None
+        return None, ""
     dest = write_dedup_asset(assets_dir, raw_bytes, ext)
     w, h = detect_dimensions(dest)
-    return {"path": dest, "w": w, "h": h}
+    return {"path": dest, "w": w, "h": h}, ""
 
 
 def cmd_paste_image(args):
@@ -217,50 +351,71 @@ def cmd_paste_image(args):
     if not wl_paste:
         return emit({"ok": False, "reason": "wl_paste_missing"})
     try:
-        types_res = subprocess.run([wl_paste, "--list-types"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
+        types_rc, types_raw, types_err = run_capture_bounded(
+            [wl_paste, "--list-types"], MAX_CLIPBOARD_META_BYTES, 5
+        )
+    except OSError:
         return emit({"ok": False, "reason": "wl_paste_failed"})
-    if types_res.returncode != 0:
+    if types_err == "too_large":
+        return emit({"ok": False, "reason": "clipboard_too_large"})
+    if types_err == "timeout":
+        return emit({"ok": False, "reason": "wl_paste_failed"})
+    if types_rc != 0:
         return emit({"ok": False, "reason": "no_image"})
 
-    offered = {line.strip().lower() for line in types_res.stdout.splitlines() if line.strip()}
+    types_text = types_raw.decode("utf-8", errors="replace")
+    offered = {line.strip().lower() for line in types_text.splitlines() if line.strip()}
 
     for mime, ext in MIME_EXT_MAP:
         if mime in offered:
             try:
-                data_res = subprocess.run(
-                    [wl_paste, "--no-newline", "--type", mime],
-                    capture_output=True,
-                    timeout=10,
+                data_rc, data_raw, data_err = run_capture_bounded(
+                    [wl_paste, "--no-newline", "--type", mime], MAX_IMAGE_BYTES, 10
                 )
-            except (OSError, subprocess.TimeoutExpired):
+            except OSError:
                 return emit({"ok": False, "reason": "paste_failed"})
-            if data_res.returncode == 0 and data_res.stdout:
-                dest = write_dedup_asset(assets_dir, data_res.stdout, ext)
+            if data_err == "too_large":
+                return emit({"ok": False, "reason": "image_too_large"})
+            if data_err == "timeout":
+                return emit({"ok": False, "reason": "paste_failed"})
+            if data_rc == 0 and data_raw:
+                try:
+                    dest = write_dedup_asset(assets_dir, data_raw, ext)
+                except LimitExceededError:
+                    return emit({"ok": False, "reason": "image_too_large"})
                 w, h = detect_dimensions(dest)
                 return emit({"ok": True, "path": dest, "w": w, "h": h})
 
     if "text/uri-list" in offered:
         try:
-            uri_res = subprocess.run(
-                [wl_paste, "--no-newline", "--type", "text/uri-list"],
-                capture_output=True,
-                text=True,
-                timeout=5,
+            uri_rc, uri_raw, uri_err = run_capture_bounded(
+                [wl_paste, "--no-newline", "--type", "text/uri-list"], MAX_CLIPBOARD_META_BYTES, 5
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             return emit({"ok": False, "reason": "no_image"})
-        if uri_res.returncode == 0:
-            for line in uri_res.stdout.splitlines():
+        if uri_err == "too_large":
+            return emit({"ok": False, "reason": "clipboard_too_large"})
+        if uri_err == "timeout":
+            return emit({"ok": False, "reason": "no_image"})
+        if uri_rc == 0:
+            saw_too_large = False
+            uri_text = uri_raw.decode("utf-8", errors="replace")
+            for line in uri_text.splitlines():
                 raw_uri = line.strip()
                 if not raw_uri or raw_uri.startswith("#"):
                     continue
                 if raw_uri.startswith("file://"):
                     parsed = urllib.parse.urlparse(raw_uri)
+                    if parsed.netloc not in ("", "localhost"):
+                        continue
                     local_path = urllib.parse.unquote(parsed.path)
-                    imported = copy_image_to_assets(assets_dir, local_path, 0)
+                    imported, err = copy_image_to_assets(assets_dir, local_path, 0)
                     if imported:
                         return emit({"ok": True, **imported})
+                    if err == "image_too_large":
+                        saw_too_large = True
+            if saw_too_large:
+                return emit({"ok": False, "reason": "image_too_large"})
 
     return emit({"ok": False, "reason": "no_image"})
 
@@ -270,43 +425,93 @@ def cmd_import_image(args):
         return emit({"ok": False, "error": "usage"}, 1)
     assets_dir = args[0]
     os.makedirs(assets_dir, exist_ok=True)
+    candidates = args[1:]
+    skipped_limit = max(0, len(candidates) - MAX_IMPORT_BATCH)
     images = []
-    for idx, src in enumerate(args[1:]):
-        item = copy_image_to_assets(assets_dir, src, idx)
+    skipped_too_large = 0
+    for idx, src in enumerate(candidates[:MAX_IMPORT_BATCH]):
+        item, err = copy_image_to_assets(assets_dir, src, idx)
         if item:
             images.append(item)
-    return emit({"ok": len(images) > 0, "images": images})
+        elif err == "image_too_large":
+            skipped_too_large += 1
+    payload = {"ok": len(images) > 0, "images": images}
+    if skipped_too_large > 0:
+        payload["skippedTooLarge"] = skipped_too_large
+    if skipped_limit > 0:
+        payload["skippedLimit"] = skipped_limit
+    if len(images) == 0 and skipped_too_large > 0:
+        payload["reason"] = "image_too_large"
+    return emit(payload)
 
 
 def embed_file_hrefs(svg_text):
-    def replace_match(match):
+    chunks = []
+    total_bytes = 0
+    pos = 0
+
+    def append_chunk(text_piece):
+        nonlocal total_bytes
+        piece_bytes = len(text_piece.encode("utf-8"))
+        if total_bytes + piece_bytes > MAX_EMBEDDED_SVG_BYTES:
+            raise LimitExceededError("export_too_large")
+        chunks.append(text_piece)
+        total_bytes += piece_bytes
+
+    for match in FILE_HREF_RE.finditer(svg_text):
+        append_chunk(svg_text[pos:match.start()])
+        pos = match.end()
+
         raw_url = match.group(1)
         parsed = urllib.parse.urlparse(raw_url)
+        if parsed.netloc not in ("", "localhost"):
+            append_chunk(match.group(0))
+            continue
         local_path = urllib.parse.unquote(parsed.path)
-        if not os.path.isfile(local_path):
-            return match.group(0)
+        if not os.path.isabs(local_path) or "\x00" in local_path or not os.path.isfile(local_path):
+            append_chunk(match.group(0))
+            continue
         ext = os.path.splitext(local_path)[1].lower()
         mime = EXT_MIME_MAP.get(ext) or mimetypes.guess_type(local_path)[0]
         if not mime or not mime.startswith("image/"):
-            return match.group(0)
+            append_chunk(match.group(0))
+            continue
+        prefix = f'href="data:{mime};base64,'
+        suffix = '"'
+        overhead = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
+        remaining_out = MAX_EMBEDDED_SVG_BYTES - total_bytes
+        if remaining_out <= overhead:
+            raise LimitExceededError("export_too_large")
+        max_raw_for_remaining = ((remaining_out - overhead) // 4) * 3
+        if max_raw_for_remaining <= 0:
+            raise LimitExceededError("export_too_large")
+        per_file_cap = min(MAX_IMAGE_BYTES, max_raw_for_remaining)
         try:
-            with open(local_path, "rb") as f:
-                raw_bytes = f.read()
+            raw_bytes = read_file_bounded(local_path, per_file_cap, error_code="image_too_large")
+        except LimitExceededError as exc:
+            if per_file_cap < MAX_IMAGE_BYTES:
+                raise LimitExceededError("export_too_large") from exc
+            raise LimitExceededError("image_too_large") from exc
         except OSError:
-            return match.group(0)
+            append_chunk(match.group(0))
+            continue
         encoded = base64.b64encode(raw_bytes).decode("ascii")
-        return f'href="data:{mime};base64,{encoded}"'
+        append_chunk(prefix + encoded + suffix)
 
-    return FILE_HREF_RE.sub(replace_match, svg_text)
+    append_chunk(svg_text[pos:])
+    return "".join(chunks)
 
 
 def write_text_atomic(path, content):
+    encoded = content.encode("utf-8")
+    if len(encoded) > MAX_EMBEDDED_SVG_BYTES:
+        raise LimitExceededError("export_too_large")
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".teach_tmp_", suffix=".svg", dir=parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
+        with os.fdopen(fd, "wb") as f:
+            f.write(encoded)
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -322,23 +527,27 @@ def cmd_embed_svg(args):
     src_path = args[0]
     out_path = args[1] if len(args) >= 2 else src_path
     try:
-        with open(src_path, "r", encoding="utf-8") as f:
-            raw = f.read()
+        raw = read_text_bounded(src_path, MAX_SVG_INPUT_BYTES, error_code="export_too_large")
         embedded = embed_file_hrefs(raw)
         write_text_atomic(out_path, embedded)
         return emit({"ok": True, "path": out_path})
-    except OSError as exc:
+    except LimitExceededError as exc:
+        return emit({"ok": False, "error": str(exc)}, 1)
+    except (OSError, UnicodeDecodeError) as exc:
         return emit({"ok": False, "error": str(exc)}, 1)
 
 
 def render_embedded_svg_to_png(embedded, png_path, scale=2.0):
+    encoded = embedded.encode("utf-8")
+    if len(encoded) > MAX_EMBEDDED_SVG_BYTES:
+        raise LimitExceededError("export_too_large")
     tmp_svg = None
     try:
         out_dir = os.path.dirname(os.path.abspath(png_path))
         os.makedirs(out_dir, exist_ok=True)
         fd, tmp_svg = tempfile.mkstemp(prefix=".teach_render_", suffix=".svg", dir=out_dir)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(embedded)
+        with os.fdopen(fd, "wb") as f:
+            f.write(encoded)
 
         rendered = False
         last_err = ""
@@ -394,37 +603,47 @@ def cmd_export_png(args):
             scale = 2.0
 
     try:
-        with open(svg_path, "r", encoding="utf-8") as f:
-            raw = f.read()
+        raw = read_text_bounded(svg_path, MAX_SVG_INPUT_BYTES, error_code="export_too_large")
         embedded = embed_file_hrefs(raw)
         rendered, last_err = render_embedded_svg_to_png(embedded, png_path, scale)
 
+        if rendered:
+            return emit({"ok": True, "path": png_path})
+        return emit({"ok": False, "error": last_err or "no_svg_renderer"}, 1)
+    except LimitExceededError as exc:
+        return emit({"ok": False, "error": str(exc)}, 1)
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as exc:
+        return emit({"ok": False, "error": str(exc)}, 1)
+    finally:
         if remove_svg:
             try:
                 os.unlink(svg_path)
             except OSError:
                 pass
 
-        if rendered:
-            return emit({"ok": True, "path": png_path})
-        return emit({"ok": False, "error": last_err or "no_svg_renderer"}, 1)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return emit({"ok": False, "error": str(exc)}, 1)
-
 
 def cmd_export_stdin():
-    line = sys.stdin.readline()
+    try:
+        line = read_stdin_line_bounded(sys.stdin.buffer, MAX_EXPORT_JOB_BYTES, error_code="export_too_large")
+    except LimitExceededError as exc:
+        return emit({"ok": False, "error": str(exc)}, 1)
+    except (OSError, UnicodeDecodeError) as exc:
+        return emit({"ok": False, "error": str(exc)}, 1)
     if not line:
         return emit({"ok": False, "error": "empty_stdin"}, 1)
     try:
         job = json.loads(line)
     except json.JSONDecodeError as exc:
         return emit({"ok": False, "error": str(exc)}, 1)
+    if not isinstance(job, dict):
+        return emit({"ok": False, "error": "invalid_job"}, 1)
     mode = str(job.get("mode") or "svg").lower()
     out_path = str(job.get("outPath") or "")
     svg_raw = str(job.get("svg") or "")
     if not out_path or not svg_raw:
         return emit({"ok": False, "mode": mode, "error": "invalid_job"}, 1)
+    if len(svg_raw.encode("utf-8")) > MAX_SVG_INPUT_BYTES:
+        return emit({"ok": False, "mode": mode, "error": "export_too_large"}, 1)
     try:
         scale = max(1.0, min(4.0, float(job.get("scale") or 2.0)))
     except (TypeError, ValueError):
@@ -441,6 +660,8 @@ def cmd_export_stdin():
                 return emit({"ok": True, "mode": "png", "path": out_path})
             return emit({"ok": False, "mode": "png", "error": last_err or "no_svg_renderer"}, 1)
         return emit({"ok": False, "mode": mode, "error": "unknown_mode"}, 1)
+    except LimitExceededError as exc:
+        return emit({"ok": False, "mode": mode, "error": str(exc)}, 1)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return emit({"ok": False, "mode": mode, "error": str(exc)}, 1)
 
