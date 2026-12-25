@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Unit tests for teach_io.py bounded reads, clipboard caps, and export limits."""
 
+import io
 import importlib.util
 import json
 import os
@@ -162,12 +163,28 @@ class TeachIoBoundsTests(unittest.TestCase):
                 teach_io.embed_file_hrefs(multi_svg)
             self.assertEqual(str(cm2.exception), "export_too_large")
 
+            # Repeated refs exceeding MAX_EMBED_REFS fail cleanly
+            png_small = os.path.join(tmp, "rep.png")
+            with open(png_small, "wb") as f:
+                f.write(make_tiny_png())
+            many_refs = "<svg>" + (f'<image href="file://{png_small}"/>' * (teach_io.MAX_EMBED_REFS + 1)) + "</svg>"
+            with self.assertRaises(teach_io.LimitExceededError) as cm3:
+                teach_io.embed_file_hrefs(many_refs)
+            self.assertEqual(str(cm3.exception), "export_too_large")
+
             # Non-local file:// host is left untouched
             remote_svg = '<svg><image href="file://example.com/tmp/a.png"/></svg>'
             self.assertEqual(teach_io.embed_file_hrefs(remote_svg), remote_svg)
 
     def test_export_stdin_and_export_png_enforce_limits_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
+            # Exact payload boundary with trailing LF succeeds; payload + 1 byte fails
+            exact_line = b"a" * 32 + b"\n"
+            self.assertEqual(teach_io.read_stdin_line_bounded(io.BytesIO(exact_line), 32), "a" * 32 + "\n")
+            over_line = b"a" * 33 + b"\n"
+            with self.assertRaises(teach_io.LimitExceededError):
+                teach_io.read_stdin_line_bounded(io.BytesIO(over_line), 32)
+
             # Oversized stdin job line rejected without OOM
             oversized = b'{"mode":"svg","outPath":"/tmp/x.svg","svg":"' + (b"a" * (teach_io.MAX_EXPORT_JOB_BYTES + 10))
             res = run_helper(["export-stdin"], stdin_bytes=oversized)

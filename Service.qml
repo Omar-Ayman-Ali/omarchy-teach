@@ -43,14 +43,18 @@ Item {
   property string indexLoadError: ""
   property string legacyBoardText: ""
   property bool legacyBoardChecked: false
+  property bool defaultBoardFileMissing: false
   property bool boardLoaded: false
   property bool boardWritable: false
   property string boardLoadError: ""
   property bool boardDirty: false
+  property int boardEditSeq: 0
+  property int boardWritingEditSeq: 0
   property bool saveFlash: false
   property string activeBoardId: "default"
   property var boardsList: [{ id: "default", name: "Board 1", updatedAt: 0, itemCount: 0 }]
   property string pendingNewBoardId: ""
+  property string pendingNewBoardName: ""
   property string lastExportPath: ""
   property string lastStatusNotice: ""
 
@@ -63,6 +67,7 @@ Item {
   property string pendingExportMode: ""
   property var exportQueue: []
   property string activeExportJobJson: ""
+  property int activeExportJobBytes: 0
   property int exportSeq: 0
   property int boardSeqCounter: 2
 
@@ -236,7 +241,6 @@ Item {
       boards: root.boardsList
     })
     indexFile.setText(payload)
-    root.indexFileMissing = false
     return true
   }
 
@@ -312,6 +316,7 @@ Item {
 
   function scheduleBoardSave() {
     if (!root.boardLoaded || !root.boardWritable) return
+    root.boardEditSeq = root.boardEditSeq + 1
     root.boardDirty = true
     saveBoardTimer.restart()
   }
@@ -319,7 +324,7 @@ Item {
   function writeBoardNow() {
     if (!root.boardLoaded || !root.boardWritable || !root.boardDirty) return false
     saveBoardTimer.stop()
-    root.boardDirty = false
+    root.boardWritingEditSeq = root.boardEditSeq
     root.updateActiveBoardMeta()
     var payload = Model.serializeBoardState({
       boardTheme: root.boardTheme,
@@ -347,11 +352,32 @@ Item {
       }
       return false
     }
+    root.boardEditSeq = root.boardEditSeq + 1
     root.boardDirty = true
     root.writeBoardNow()
     root.saveFlash = true
     saveFlashTimer.restart()
     return true
+  }
+
+  function ensurePendingNewBoardRegistered() {
+    if (root.pendingNewBoardId === "" || root.pendingNewBoardId !== root.activeBoardId) return
+    var newId = root.pendingNewBoardId
+    var newName = root.pendingNewBoardName || newId
+    root.pendingNewBoardId = ""
+    root.pendingNewBoardName = ""
+    var list = Array.isArray(root.boardsList) ? root.boardsList.slice() : []
+    var exists = false
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === newId) {
+        exists = true
+        break
+      }
+    }
+    if (!exists) {
+      list.push({ id: newId, name: newName, updatedAt: Date.now(), itemCount: root.boardItems.length })
+      root.boardsList = list
+    }
   }
 
   function createBoard(requestedName) {
@@ -367,10 +393,8 @@ Item {
     var cleanName = Model.sanitizeBoardName(requestedName, "Board " + String(root.boardSeqCounter))
     root.boardSeqCounter = root.boardSeqCounter + 1
     var newId = root.allocateBoardId(cleanName)
-    var nextList = Array.isArray(root.boardsList) ? root.boardsList.slice() : []
-    nextList.push({ id: newId, name: cleanName, updatedAt: Date.now(), itemCount: 0 })
-    root.boardsList = nextList
     root.pendingNewBoardId = newId
+    root.pendingNewBoardName = cleanName
     root.boardTheme = root.defaultBoardTheme
     root.boardGrid = root.showBoardGrid
     root.boardZoom = 1.0
@@ -1226,13 +1250,15 @@ Item {
     root.exportQueue = q
     root.pendingExportMode = String(job.mode || "svg")
     root.activeExportJobJson = String(job.json || "")
+    root.activeExportJobBytes = Number(job.bytes) || 0
     exportPostProc.running = true
   }
 
   function startBoardExport(mode) {
     var m = mode === "png" ? "png" : "svg"
-    if (root.exportQueue.length >= root.maxPendingExports) {
-      root.notifyDesktop("Export busy", "Too many pending exports, try again shortly", "\u{F0156}")
+    var activeCount = exportPostProc.running ? 1 : 0
+    if (activeCount + root.exportQueue.length >= root.maxPendingExports) {
+      root.notifyDesktop("Export busy", "Too many active or pending exports, try again shortly", "\u{F0156}")
       return ""
     }
     var stem = root.buildExportStem()
@@ -1242,19 +1268,24 @@ Item {
       boardTheme: root.boardTheme,
       boardGrid: root.boardGrid,
       backgroundHex: bgHex,
-      items: root.boardItems
+      items: root.boardItems,
+      maxBytes: root.maxExportSvgBytes
     })
+    if (!svg) {
+      root.notifyDesktop("Export failed", "Board SVG exceeds the 20 MB limit", "\u{F0156}")
+      return ""
+    }
     if (svg.length > root.maxExportSvgBytes || (svg.length * 3 > root.maxExportSvgBytes && root.utf8ByteLength(svg) > root.maxExportSvgBytes)) {
       root.notifyDesktop("Export failed", "Board SVG exceeds the 20 MB limit", "\u{F0156}")
       return ""
     }
     var jobJson = JSON.stringify({ mode: m, outPath: outPath, scale: 2, svg: svg })
-    var jobBytes = root.utf8ByteLength(jobJson)
+    var jobBytes = root.utf8ByteLength(jobJson) + 1
     if (jobBytes > root.maxExportJobBytes) {
       root.notifyDesktop("Export failed", "Export request exceeds the 24 MB limit", "\u{F0156}")
       return ""
     }
-    if (root.pendingExportBytes() + jobBytes > root.maxPendingExportBytes) {
+    if (root.activeExportJobBytes + root.pendingExportBytes() + jobBytes > root.maxPendingExportBytes) {
       root.notifyDesktop("Export busy", "Pending export queue is full, try again shortly", "\u{F0156}")
       return ""
     }
@@ -1708,11 +1739,11 @@ Item {
     onLoaded: {
       root.legacyBoardText = text()
       root.legacyBoardChecked = true
-      if (root.indexFileMissing && root.boardLoaded && root.boardWritable && root.activeBoardId === "default" && root.boardItems.length === 0) {
+      if (root.indexFileMissing && root.defaultBoardFileMissing && root.boardLoaded && root.boardWritable && root.activeBoardId === "default" && root.boardItems.length === 0) {
         var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
         if (parsedLegacy.ok && parsedLegacy.items.length > 0) {
           root.loadBoardFromText(root.legacyBoardText)
-          root.indexFileMissing = false
+          root.defaultBoardFileMissing = false
           root.saveBoardNow()
         }
       }
@@ -1771,6 +1802,9 @@ Item {
       }
       root.indexLoaded = true
     }
+    onSaved: {
+      root.indexFileMissing = false
+    }
     onSaveFailed: function(error) {
       root.notifyDesktop(
         "Board index save failed",
@@ -1788,10 +1822,14 @@ Item {
     atomicWrites: true
     printErrors: false
     onLoaded: {
+      if (root.activeBoardId === "default") root.defaultBoardFileMissing = false
       if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
-        root.pendingNewBoardId = ""
         if (root.loadBoardFromText(text())) {
+          root.ensurePendingNewBoardRegistered()
           root.writeIndexNow()
+        } else {
+          root.pendingNewBoardId = ""
+          root.pendingNewBoardName = ""
         }
         return
       }
@@ -1799,9 +1837,10 @@ Item {
     }
     onLoadFailed: function(error) {
       if (error === FileViewError.FileNotFound) {
+        if (root.activeBoardId === "default") root.defaultBoardFileMissing = true
         if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
-          root.pendingNewBoardId = ""
           root.resetEmptyBoardState()
+          root.ensurePendingNewBoardRegistered()
           root.saveBoardNow()
           return
         }
@@ -1809,7 +1848,7 @@ Item {
           var parsedLegacy = Model.parseBoardState(root.legacyBoardText)
           if (parsedLegacy.ok) {
             root.loadBoardFromText(root.legacyBoardText)
-            root.indexFileMissing = false
+            root.defaultBoardFileMissing = false
             root.saveBoardNow()
             return
           }
@@ -1817,12 +1856,21 @@ Item {
         root.resetEmptyBoardState()
         return
       }
+      if (root.activeBoardId === "default") root.defaultBoardFileMissing = false
       if (root.pendingNewBoardId !== "" && root.pendingNewBoardId === root.activeBoardId) {
         root.pendingNewBoardId = ""
+        root.pendingNewBoardName = ""
       }
       root.markBoardUnreadable(FileViewError.toString(error))
     }
+    onSaved: {
+      if (root.boardEditSeq === root.boardWritingEditSeq) {
+        root.boardDirty = false
+      }
+      if (root.activeBoardId === "default") root.defaultBoardFileMissing = false
+    }
     onSaveFailed: function(error) {
+      root.boardDirty = true
       root.notifyDesktop(
         "Board save failed",
         "Could not write " + root.activeBoardId + ".json (" + FileViewError.toString(error) + ")",
@@ -1851,6 +1899,7 @@ Item {
       var mode = root.pendingExportMode
       root.pendingExportMode = ""
       root.activeExportJobJson = ""
+      root.activeExportJobBytes = 0
       var out = String(exportPostStdout.text || "").trim()
       var ok = false
       var errCode = ""

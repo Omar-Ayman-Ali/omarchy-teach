@@ -2315,7 +2315,15 @@ function parseBoardIndex(raw) {
   if (!text) return fallback
   try {
     var parsed = JSON.parse(text)
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.boards)) return fallback
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.boards) || parsed.boards.length === 0) return fallback
+    var validCount = 0
+    for (var bi = 0; bi < parsed.boards.length; bi++) {
+      var entry = parsed.boards[bi]
+      if (entry && typeof entry === "object" && BOARD_ID_RE.test(String(entry.id || ""))) {
+        validCount++
+      }
+    }
+    if (validCount === 0) return fallback
     var cleaned = JSON.parse(serializeBoardIndex(parsed))
     return {
       ok: true,
@@ -2719,27 +2727,40 @@ function exportBoardSvg(state) {
   var vbW = Math.max(320, maxX - minX)
   var vbH = Math.max(240, maxY - minY)
 
-  var lines = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' + vbW + '" height="' + vbH + '" viewBox="' + minX + ' ' + minY + ' ' + vbW + ' ' + vbH + '">'
-  ]
+  var maxBytes = Number(src.maxBytes)
+  var hasCap = isFinite(maxBytes) && maxBytes > 0
+  var runningBytes = 0
+  var lines = []
+  function pushLine(line) {
+    lines.push(line)
+    if (hasCap) {
+      runningBytes += line.length + 1
+      if (runningBytes > maxBytes) return false
+    }
+    return true
+  }
+
+  if (!pushLine('<?xml version="1.0" encoding="UTF-8"?>')) return ""
+  if (!pushLine('<svg xmlns="http://www.w3.org/2000/svg" width="' + vbW + '" height="' + vbH + '" viewBox="' + minX + ' ' + minY + ' ' + vbW + ' ' + vbH + '">')) return ""
   if (showGrid) {
     var dotColor = onLight ? "rgba(24,27,34,0.16)" : "rgba(248,250,252,0.16)"
-    lines.push('<defs><pattern id="teach-dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="14" cy="14" r="1.2" fill="' + dotColor + '"/></pattern></defs>')
+    if (!pushLine('<defs><pattern id="teach-dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="14" cy="14" r="1.2" fill="' + dotColor + '"/></pattern></defs>')) return ""
   }
-  lines.push('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="' + xmlEscape(bgHex) + '"/>')
+  if (!pushLine('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="' + xmlEscape(bgHex) + '"/>')) return ""
   if (showGrid) {
-    lines.push('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="url(#teach-dots)"/>')
+    if (!pushLine('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="url(#teach-dots)"/>')) return ""
   }
 
   // Z-order matches TeachOverlay: frames -> images -> highlighters -> shapes/stickies -> pen/text
   for (var f = 0; f < items.length; f++) {
-    if (items[f].kind === "shape" && items[f].shape === "frame") lines.push(svgShapeMarkup(items[f], onLight))
+    if (items[f].kind === "shape" && items[f].shape === "frame") {
+      if (!pushLine(svgShapeMarkup(items[f], onLight))) return ""
+    }
   }
   for (var im = 0; im < items.length; im++) {
     var img = items[im]
     if (img.kind === "image") {
-      lines.push('<image href="' + xmlEscape(encodeFileUrl(img.path)) + '" x="' + round1(img.x) + '" y="' + round1(img.y) + '" width="' + round1(img.w) + '" height="' + round1(img.h) + '" preserveAspectRatio="xMidYMid meet"/>')
+      if (!pushLine('<image href="' + xmlEscape(encodeFileUrl(img.path)) + '" x="' + round1(img.x) + '" y="' + round1(img.y) + '" width="' + round1(img.w) + '" height="' + round1(img.h) + '" preserveAspectRatio="xMidYMid meet"/>')) return ""
     }
   }
   for (var h = 0; h < items.length; h++) {
@@ -2747,19 +2768,19 @@ function exportBoardSvg(state) {
     if (hs.kind === "stroke" && hs.tool === "highlighter") {
       var hHex = resolveColorHex(hs.colorId, onLight, true)
       if (hs.points.length === 1) {
-        lines.push('<circle cx="' + round1(hs.points[0].x) + '" cy="' + round1(hs.points[0].y) + '" r="' + round1(hs.width * 0.5) + '" fill="' + hHex + '" fill-opacity="' + HIGHLIGHTER_ALPHA + '"/>')
+        if (!pushLine('<circle cx="' + round1(hs.points[0].x) + '" cy="' + round1(hs.points[0].y) + '" r="' + round1(hs.width * 0.5) + '" fill="' + hHex + '" fill-opacity="' + HIGHLIGHTER_ALPHA + '"/>')) return ""
       } else {
-        lines.push('<path d="' + svgStrokePathData(hs.points) + '" fill="none" stroke="' + hHex + '" stroke-opacity="' + HIGHLIGHTER_ALPHA + '" stroke-width="' + round1(hs.width) + '" stroke-linecap="round" stroke-linejoin="round"/>')
+        if (!pushLine('<path d="' + svgStrokePathData(hs.points) + '" fill="none" stroke="' + hHex + '" stroke-opacity="' + HIGHLIGHTER_ALPHA + '" stroke-width="' + round1(hs.width) + '" stroke-linecap="round" stroke-linejoin="round"/>')) return ""
       }
     }
   }
   for (var s = 0; s < items.length; s++) {
     var sit = items[s]
     if (sit.kind === "shape" && sit.shape !== "frame") {
-      lines.push(svgShapeMarkup(sit, onLight))
+      if (!pushLine(svgShapeMarkup(sit, onLight))) return ""
     } else if (sit.kind === "sticky") {
-      lines.push('<rect x="' + round1(sit.x) + '" y="' + round1(sit.y + 4) + '" width="' + round1(sit.w) + '" height="' + round1(sit.h) + '" rx="8" fill="rgba(0,0,0,0.16)"/>')
-      lines.push('<rect x="' + round1(sit.x) + '" y="' + round1(sit.y) + '" width="' + round1(sit.w) + '" height="' + round1(sit.h) + '" rx="8" fill="' + pastelStickyHex(sit.colorId) + '" stroke="rgba(24,27,34,0.14)" stroke-width="1"/>')
+      if (!pushLine('<rect x="' + round1(sit.x) + '" y="' + round1(sit.y + 4) + '" width="' + round1(sit.w) + '" height="' + round1(sit.h) + '" rx="8" fill="rgba(0,0,0,0.16)"/>')) return ""
+      if (!pushLine('<rect x="' + round1(sit.x) + '" y="' + round1(sit.y) + '" width="' + round1(sit.w) + '" height="' + round1(sit.h) + '" rx="8" fill="' + pastelStickyHex(sit.colorId) + '" stroke="rgba(24,27,34,0.14)" stroke-width="1"/>')) return ""
       if (sit.text) {
         var sitFs = (isFinite(Number(sit.fontSize)) && Number(sit.fontSize) >= 10)
           ? Math.min(48, Math.round(Number(sit.fontSize)))
@@ -2768,7 +2789,7 @@ function exportBoardSvg(state) {
         var sLines = svgWrappedLines(sit.text, Math.floor((sit.w - 28) / (sitFs * 0.56)))
         var maxSL = Math.max(1, Math.floor((sit.h - 28) / sitLh))
         for (var sl = 0; sl < Math.min(sLines.length, maxSL); sl++) {
-          lines.push('<text x="' + round1(sit.x + 14) + '" y="' + round1(sit.y + 14 + sitFs * 0.85 + sl * sitLh) + '" font-family="sans-serif" font-size="' + sitFs + '" fill="#181B22">' + xmlEscape(sLines[sl]) + '</text>')
+          if (!pushLine('<text x="' + round1(sit.x + 14) + '" y="' + round1(sit.y + 14 + sitFs * 0.85 + sl * sitLh) + '" font-family="sans-serif" font-size="' + sitFs + '" fill="#181B22">' + xmlEscape(sLines[sl]) + '</text>')) return ""
         }
       }
     }
@@ -2778,21 +2799,21 @@ function exportBoardSvg(state) {
     if (pit.kind === "stroke" && pit.tool !== "highlighter") {
       var pHex = resolveColorHex(pit.colorId, onLight, false)
       if (pit.points.length === 1) {
-        lines.push('<circle cx="' + round1(pit.points[0].x) + '" cy="' + round1(pit.points[0].y) + '" r="' + round1(pit.width * 0.5) + '" fill="' + pHex + '"/>')
+        if (!pushLine('<circle cx="' + round1(pit.points[0].x) + '" cy="' + round1(pit.points[0].y) + '" r="' + round1(pit.width * 0.5) + '" fill="' + pHex + '"/>')) return ""
       } else {
-        lines.push('<path d="' + svgStrokePathData(pit.points) + '" fill="none" stroke="' + pHex + '" stroke-width="' + round1(pit.width) + '" stroke-linecap="round" stroke-linejoin="round"/>')
+        if (!pushLine('<path d="' + svgStrokePathData(pit.points) + '" fill="none" stroke="' + pHex + '" stroke-width="' + round1(pit.width) + '" stroke-linecap="round" stroke-linejoin="round"/>')) return ""
       }
     } else if (pit.kind === "text" && pit.text) {
       var tHex = resolveColorHex(pit.colorId, onLight, false)
       var fs = Math.max(10, Number(pit.fontSize) || TEXT_DEFAULT_SIZE)
       var tLines = String(pit.text).split("\n")
       for (var tl = 0; tl < tLines.length; tl++) {
-        lines.push('<text x="' + round1(pit.x) + '" y="' + round1(pit.y + fs * 0.85 + tl * fs * 1.32) + '" font-family="sans-serif" font-size="' + round1(fs) + '" fill="' + tHex + '">' + xmlEscape(tLines[tl]) + '</text>')
+        if (!pushLine('<text x="' + round1(pit.x) + '" y="' + round1(pit.y + fs * 0.85 + tl * fs * 1.32) + '" font-family="sans-serif" font-size="' + round1(fs) + '" fill="' + tHex + '">' + xmlEscape(tLines[tl]) + '</text>')) return ""
       }
     }
   }
 
-  lines.push("</svg>")
+  if (!pushLine("</svg>")) return ""
   return lines.join("\n")
 }
 
@@ -2824,7 +2845,7 @@ function parseBoardState(raw) {
   if (!text) return fallback
   try {
     var parsed = JSON.parse(text)
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return fallback
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.items)) return fallback
     var cam = parsed.camera && typeof parsed.camera === "object" ? parsed.camera : {}
     var items = cloneItems(parsed.items)
     return {

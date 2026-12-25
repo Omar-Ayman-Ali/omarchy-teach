@@ -24,6 +24,7 @@ MAX_SVG_INPUT_BYTES = 20 * 1024 * 1024
 MAX_EMBEDDED_SVG_BYTES = 64 * 1024 * 1024
 MAX_EXPORT_JOB_BYTES = 24 * 1024 * 1024
 MAX_IMPORT_BATCH = 32
+MAX_EMBED_REFS = 128
 IO_CHUNK_BYTES = 64 * 1024
 
 
@@ -91,85 +92,112 @@ def read_text_bounded(path, max_bytes, error_code="export_too_large"):
     return read_file_bounded(path, max_bytes, error_code=error_code).decode("utf-8")
 
 
+def _kill_and_reap(proc):
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def read_stdin_line_bounded(stream, max_bytes, error_code="export_too_large"):
+    # Allow max_bytes of payload plus an optional single trailing LF delimiter.
     chunks = []
     total = 0
     while True:
-        remaining = (max_bytes + 1) - total
+        remaining = (max_bytes + 2) - total
         chunk = stream.readline(min(IO_CHUNK_BYTES, remaining))
         if not chunk:
             break
         chunks.append(chunk)
         total += len(chunk)
+        if chunk.endswith(b"\n"):
+            if total - 1 > max_bytes:
+                raise LimitExceededError(error_code)
+            break
         if total > max_bytes:
             raise LimitExceededError(error_code)
-        if chunk.endswith(b"\n"):
-            break
     return b"".join(chunks).decode("utf-8")
 
 
-def run_capture_bounded(cmd, max_bytes, timeout_s):
+def run_capture_bounded(cmd, max_bytes, timeout_s, stderr_max_bytes=0):
+    stderr_target = subprocess.PIPE if stderr_max_bytes > 0 else subprocess.DEVNULL
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr_target,
     )
     sel = selectors.DefaultSelector()
-    chunks = []
-    total = 0
+    out_chunks = []
+    err_chunks = []
+    out_total = 0
+    err_total = 0
     deadline = time.monotonic() + timeout_s
     try:
         stdout_fd = proc.stdout.fileno()
         os.set_blocking(stdout_fd, False)
-        sel.register(stdout_fd, selectors.EVENT_READ)
-        eof = False
-        while not eof:
+        sel.register(stdout_fd, selectors.EVENT_READ, "stdout")
+        if proc.stderr is not None:
+            stderr_fd = proc.stderr.fileno()
+            os.set_blocking(stderr_fd, False)
+            sel.register(stderr_fd, selectors.EVENT_READ, "stderr")
+
+        while sel.get_map():
             remaining_t = deadline - time.monotonic()
             if remaining_t <= 0:
-                proc.kill()
-                proc.wait(timeout=2)
-                return None, b"", "timeout"
+                _kill_and_reap(proc)
+                return None, b"", "timeout", b""
             events = sel.select(timeout=remaining_t)
             if not events:
-                proc.kill()
-                proc.wait(timeout=2)
-                return None, b"", "timeout"
-            while True:
-                to_read = min(IO_CHUNK_BYTES, (max_bytes + 1) - total)
-                try:
-                    chunk = os.read(stdout_fd, to_read)
-                except BlockingIOError:
-                    break
-                except InterruptedError:
-                    continue
-                if not chunk:
-                    eof = True
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-                if total > max_bytes:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                    return None, b"", "too_large"
+                _kill_and_reap(proc)
+                return None, b"", "timeout", b""
+            for key, _mask in events:
+                is_stdout = key.data == "stdout"
+                cap = max_bytes if is_stdout else stderr_max_bytes
+                while True:
+                    cur_total = out_total if is_stdout else err_total
+                    to_read = min(IO_CHUNK_BYTES, (cap + 1) - cur_total)
+                    if to_read <= 0:
+                        to_read = IO_CHUNK_BYTES
+                    try:
+                        chunk = os.read(key.fd, to_read)
+                    except BlockingIOError:
+                        break
+                    except InterruptedError:
+                        continue
+                    if not chunk:
+                        sel.unregister(key.fd)
+                        break
+                    if is_stdout:
+                        out_chunks.append(chunk)
+                        out_total += len(chunk)
+                        if out_total > max_bytes:
+                            _kill_and_reap(proc)
+                            return None, b"", "too_large", b"".join(err_chunks)[:stderr_max_bytes]
+                    else:
+                        if err_total < stderr_max_bytes:
+                            keep = chunk[:stderr_max_bytes - err_total]
+                            err_chunks.append(keep)
+                            err_total += len(keep)
         wait_timeout = max(0.5, deadline - time.monotonic())
         try:
             rc = proc.wait(timeout=wait_timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2)
-            return None, b"", "timeout"
-        return rc, b"".join(chunks), ""
+            _kill_and_reap(proc)
+            return None, b"", "timeout", b"".join(err_chunks)[:stderr_max_bytes]
+        return rc, b"".join(out_chunks), "", b"".join(err_chunks)[:stderr_max_bytes]
     finally:
         sel.close()
         if proc.stdout is not None:
             proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
         if proc.poll() is None:
-            proc.kill()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
+            _kill_and_reap(proc)
 
 
 def parse_svg_number(value):
@@ -284,19 +312,18 @@ def detect_dimensions(path):
     magick = shutil.which("magick")
     if magick:
         try:
-            res = subprocess.run(
+            rc, out_raw, err_kind, _stderr = run_capture_bounded(
                 [magick, "identify", "-format", "%w %h", path + "[0]"],
-                capture_output=True,
-                text=True,
-                timeout=8,
+                4096,
+                8,
             )
-            if res.returncode == 0:
-                parts = res.stdout.strip().split()
+            if err_kind == "" and rc == 0:
+                parts = out_raw.decode("utf-8", errors="replace").strip().split()
                 if len(parts) == 2:
                     w, h = int(parts[0]), int(parts[1])
                     if w > 0 and h > 0:
                         return w, h
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+        except (OSError, ValueError):
             pass
     return 480, 320
 
@@ -351,7 +378,7 @@ def cmd_paste_image(args):
     if not wl_paste:
         return emit({"ok": False, "reason": "wl_paste_missing"})
     try:
-        types_rc, types_raw, types_err = run_capture_bounded(
+        types_rc, types_raw, types_err, _ = run_capture_bounded(
             [wl_paste, "--list-types"], MAX_CLIPBOARD_META_BYTES, 5
         )
     except OSError:
@@ -369,7 +396,7 @@ def cmd_paste_image(args):
     for mime, ext in MIME_EXT_MAP:
         if mime in offered:
             try:
-                data_rc, data_raw, data_err = run_capture_bounded(
+                data_rc, data_raw, data_err, _ = run_capture_bounded(
                     [wl_paste, "--no-newline", "--type", mime], MAX_IMAGE_BYTES, 10
                 )
             except OSError:
@@ -388,7 +415,7 @@ def cmd_paste_image(args):
 
     if "text/uri-list" in offered:
         try:
-            uri_rc, uri_raw, uri_err = run_capture_bounded(
+            uri_rc, uri_raw, uri_err, _ = run_capture_bounded(
                 [wl_paste, "--no-newline", "--type", "text/uri-list"], MAX_CLIPBOARD_META_BYTES, 5
             )
         except OSError:
@@ -449,6 +476,8 @@ def embed_file_hrefs(svg_text):
     chunks = []
     total_bytes = 0
     pos = 0
+    ref_count = 0
+    encoded_cache = {}
 
     def append_chunk(text_piece):
         nonlocal total_bytes
@@ -461,6 +490,10 @@ def embed_file_hrefs(svg_text):
     for match in FILE_HREF_RE.finditer(svg_text):
         append_chunk(svg_text[pos:match.start()])
         pos = match.end()
+
+        ref_count += 1
+        if ref_count > MAX_EMBED_REFS:
+            raise LimitExceededError("export_too_large")
 
         raw_url = match.group(1)
         parsed = urllib.parse.urlparse(raw_url)
@@ -476,6 +509,11 @@ def embed_file_hrefs(svg_text):
         if not mime or not mime.startswith("image/"):
             append_chunk(match.group(0))
             continue
+        real_path = os.path.realpath(local_path)
+        cached = encoded_cache.get(real_path)
+        if cached is not None:
+            append_chunk(cached)
+            continue
         prefix = f'href="data:{mime};base64,'
         suffix = '"'
         overhead = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
@@ -487,7 +525,7 @@ def embed_file_hrefs(svg_text):
             raise LimitExceededError("export_too_large")
         per_file_cap = min(MAX_IMAGE_BYTES, max_raw_for_remaining)
         try:
-            raw_bytes = read_file_bounded(local_path, per_file_cap, error_code="image_too_large")
+            raw_bytes = read_file_bounded(real_path, per_file_cap, error_code="image_too_large")
         except LimitExceededError as exc:
             if per_file_cap < MAX_IMAGE_BYTES:
                 raise LimitExceededError("export_too_large") from exc
@@ -495,8 +533,9 @@ def embed_file_hrefs(svg_text):
         except OSError:
             append_chunk(match.group(0))
             continue
-        encoded = base64.b64encode(raw_bytes).decode("ascii")
-        append_chunk(prefix + encoded + suffix)
+        data_attr = prefix + base64.b64encode(raw_bytes).decode("ascii") + suffix
+        encoded_cache[real_path] = data_attr
+        append_chunk(data_attr)
 
     append_chunk(svg_text[pos:])
     return "".join(chunks)
@@ -553,31 +592,33 @@ def render_embedded_svg_to_png(embedded, png_path, scale=2.0):
         last_err = ""
         rsvg = shutil.which("rsvg-convert")
         if rsvg:
-            res = subprocess.run(
+            rc, out_raw, err_kind, err_raw = run_capture_bounded(
                 [rsvg, "-z", str(scale), "-o", png_path, tmp_svg],
-                capture_output=True,
-                text=True,
-                timeout=30,
+                65536,
+                30,
+                stderr_max_bytes=4096,
             )
-            if res.returncode == 0 and os.path.isfile(png_path) and os.path.getsize(png_path) > 0:
+            if err_kind == "" and rc == 0 and os.path.isfile(png_path) and os.path.getsize(png_path) > 0:
                 rendered = True
             else:
-                last_err = (res.stderr or res.stdout or "rsvg-convert failed").strip()
+                detail = (err_raw or out_raw).decode("utf-8", errors="replace").strip()
+                last_err = detail or err_kind or "rsvg-convert failed"
 
         if not rendered:
             magick = shutil.which("magick")
             if magick:
                 dpi = str(int(round(96 * scale)))
-                res = subprocess.run(
+                rc, out_raw, err_kind, err_raw = run_capture_bounded(
                     [magick, "-density", dpi, tmp_svg, png_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
+                    65536,
+                    30,
+                    stderr_max_bytes=4096,
                 )
-                if res.returncode == 0 and os.path.isfile(png_path) and os.path.getsize(png_path) > 0:
+                if err_kind == "" and rc == 0 and os.path.isfile(png_path) and os.path.getsize(png_path) > 0:
                     rendered = True
                 else:
-                    last_err = (res.stderr or res.stdout or "magick failed").strip()
+                    detail = (err_raw or out_raw).decode("utf-8", errors="replace").strip()
+                    last_err = detail or err_kind or "magick failed"
 
         return rendered, last_err
     finally:

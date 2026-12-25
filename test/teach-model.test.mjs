@@ -313,6 +313,8 @@ assert.equal(idxParsed.ok, true)
 assert.equal(idxParsed.activeBoardId, "lecture-5")
 assert.equal(idxParsed.boards.length, 2)
 assert.equal(ctx.parseBoardIndex("nope").ok, false)
+assert.equal(ctx.parseBoardIndex('{"version":1,"activeBoardId":"default","boards":[]}').ok, false)
+assert.equal(ctx.parseBoardIndex('{"version":1,"activeBoardId":"bad","boards":[{"id":"../bad","name":"Bad"}]}').ok, false)
 
 // Board persistence round-trip & malformed input safety
 const serialized = ctx.serializeBoardState({
@@ -329,14 +331,23 @@ assert.equal(loaded.camera.zoom, 0.75)
 assert.equal(loaded.camera.panX, -120.5)
 assert.equal(loaded.items.length, 6)
 assert.equal(ctx.parseBoardState("{broken json").ok, false)
+assert.equal(ctx.parseBoardState('{"version":1}').ok, false)
+assert.equal(ctx.parseBoardState('{"version":1,"items":"not-an-array"}').ok, false)
 
-// Lossless SVG export verification
+// Lossless SVG export verification + early maxBytes abort
 const svg = ctx.exportBoardSvg({
   boardTheme: "light",
   boardGrid: true,
   backgroundHex: "#F8F9FA",
   items: [frameItem, imgItem, { ...stroke, tool: "highlighter" }, stroke, { ...shape, shape: "diamond", fillMode: "solid", text: "A & B" }, sticky, textItem]
 })
+assert.equal(ctx.exportBoardSvg({
+  boardTheme: "light",
+  boardGrid: true,
+  backgroundHex: "#F8F9FA",
+  items: [frameItem, sticky, textItem],
+  maxBytes: 100
+}), "")
 assert.ok(svg.includes("<svg "))
 assert.ok(svg.includes("<image "))
 assert.ok(svg.includes("<path "))

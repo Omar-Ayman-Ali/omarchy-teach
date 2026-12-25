@@ -174,7 +174,7 @@ Configurable inline under the widget entry in `~/.config/omarchy/shell.json` (or
 
 - Saved boards & index: `~/.local/state/omarchy-teach/index.json` and `~/.local/state/omarchy-teach/boards/*.json` (unreadable or invalid existing files are preserved read-only instead of overwritten)
 - Lossless copied images: `~/.local/state/omarchy-teach/assets/` (up to 20 MB per image, up to 32 files per import batch)
-- Exported SVG / 2× PNG files: `~/Pictures/Teach/` (up to 20 MB raw SVG / 64 MB embedded SVG, max 4 pending queued exports)
+- Exported SVG / 2× PNG files: `~/Pictures/Teach/` (up to 20 MB raw SVG / 64 MB embedded SVG, max 4 active + pending exports / 24 MB total)
 
 ## Removal
 
