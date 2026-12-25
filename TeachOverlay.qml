@@ -1,9 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons as Commons
+import qs.Ui as Ui
 import "TeachModel.js" as Model
 
 PanelWindow { // qmllint disable uncreatable-type
@@ -39,6 +41,7 @@ PanelWindow { // qmllint disable uncreatable-type
   // Select / multi-select / move / resize / snap / marquee / inline edit state
   property var draggingItemIds: []
   property var dragStartBounds: null
+  property var dragStartSnapshots: []
   property real dragStartWX: 0
   property real dragStartWY: 0
   property real dragAppliedDx: 0
@@ -59,6 +62,8 @@ PanelWindow { // qmllint disable uncreatable-type
   property string editingItemId: ""
   property var editingPrevSnapshot: null
   property bool editingIsNew: false
+  property bool editingOnBoard: false
+  readonly property string activeBoardId: overlay.service ? overlay.service.activeBoardId : ""
 
   property bool toolbarMoved: false
   property real dragOffsetX: 0
@@ -269,14 +274,58 @@ PanelWindow { // qmllint disable uncreatable-type
     return false
   }
 
+  function resetInteractionState() {
+    overlay.activeStroke = null
+    overlay.strokeStartPt = null
+    overlay.activeShapeDraft = null
+    overlay.shapeStartPt = null
+    overlay.laserDrawing = false
+    overlay.draggingItemIds = []
+    overlay.dragStartBounds = null
+    overlay.dragStartSnapshots = []
+    overlay.dragAppliedDx = 0
+    overlay.dragAppliedDy = 0
+    overlay.resizingItem = false
+    overlay.resizingHandle = ""
+    overlay.resizePrevSnapshot = null
+    overlay.marqueeActive = false
+    overlay.hoveredItemId = ""
+    overlay.hoveredHandle = ""
+    overlay.activeSnapGuides = []
+    overlay.activeSnapAnchor = null
+    if (overlay.service) overlay.service.endEraseBatch()
+  }
+
+  onActiveBoardIdChanged: {
+    if (overlay.editingItemId !== "") {
+      overlay.editingItemId = ""
+      overlay.editingPrevSnapshot = null
+      overlay.editingIsNew = false
+      inlineTextEdit.focus = false
+    }
+    overlay.resetInteractionState()
+  }
+
+  onToolUsesColorChanged: {
+    if (!overlay.toolUsesColor) overlay.colorPickerOpen = false
+  }
+
+  Connections {
+    target: Commons.Color
+    function onForegroundChanged() {
+      if (overlay.whiteboardActive) gridCanvas.requestPaint()
+    }
+  }
+
   function syncBoardImages() {
     if (!overlay.whiteboardActive) return
     var list = overlay.service ? overlay.service.boardItems : []
+    var assetsRoot = overlay.service ? overlay.service.assetsDir : ""
     var imgs = []
     if (Array.isArray(list)) {
       for (var i = 0; i < list.length; i++) {
         var it = list[i]
-        if (it && it.kind === "image" && Model.isSafeImagePath(it.path)) {
+        if (it && it.kind === "image" && (assetsRoot ? Model.isSafeAssetPath(it.path, assetsRoot) : Model.isSafeImagePath(it.path))) {
           imgs.push(it)
         }
       }
@@ -286,7 +335,8 @@ PanelWindow { // qmllint disable uncreatable-type
     if (sameOrder) {
       for (var k = 0; k < imgs.length; k++) {
         var existing = boardImagesModel.get(k)
-        if (!existing || existing.imgId !== imgs[k].id || existing.imgPath !== imgs[k].path) {
+        var kid = String(imgs[k].id || "")
+        if (!existing || existing.imgId !== kid || existing.imgPath !== String(imgs[k].path)) {
           sameOrder = false
           break
         }
@@ -297,10 +347,14 @@ PanelWindow { // qmllint disable uncreatable-type
       for (var u = 0; u < imgs.length; u++) {
         var src = imgs[u]
         var cur = boardImagesModel.get(u)
+        var nw = Math.max(1, Number(src.naturalW) || Number(src.w) || 480)
+        var nh = Math.max(1, Number(src.naturalH) || Number(src.h) || 320)
         if (cur.imgX !== src.x) boardImagesModel.setProperty(u, "imgX", src.x)
         if (cur.imgY !== src.y) boardImagesModel.setProperty(u, "imgY", src.y)
         if (cur.imgW !== src.w) boardImagesModel.setProperty(u, "imgW", src.w)
         if (cur.imgH !== src.h) boardImagesModel.setProperty(u, "imgH", src.h)
+        if (cur.natW !== nw) boardImagesModel.setProperty(u, "natW", nw)
+        if (cur.natH !== nh) boardImagesModel.setProperty(u, "natH", nh)
       }
       return
     }
@@ -326,10 +380,12 @@ PanelWindow { // qmllint disable uncreatable-type
     if (!overlay.service || !itemId) return
     var target = overlay.service.findItemById(itemId)
     if (!overlay.isEditableItem(target)) return
+    overlay.resetInteractionState()
     overlay.closePopovers()
     overlay.editingItemId = itemId
     overlay.editingPrevSnapshot = Model.cloneItem(target)
     overlay.editingIsNew = isNew === true
+    overlay.editingOnBoard = overlay.whiteboardActive
     inlineTextEdit.text = String(target.text || "")
     Qt.callLater(function() {
       inlineTextEdit.forceActiveFocus()
@@ -344,6 +400,7 @@ PanelWindow { // qmllint disable uncreatable-type
     var id = overlay.editingItemId
     var prev = overlay.editingPrevSnapshot
     var isNew = overlay.editingIsNew
+    var wasBoard = overlay.editingOnBoard
     var rawText = Model.sanitizeTextPreservingNewlines(inlineTextEdit.text, Model.MAX_TEXT_LEN)
     var trimmed = rawText.replace(/\s+$/, "")
 
@@ -352,17 +409,29 @@ PanelWindow { // qmllint disable uncreatable-type
     overlay.editingIsNew = false
     inlineTextEdit.focus = false
 
-    if (prev) {
-      if (prev.kind === "text" && trimmed === "") {
-        overlay.service.deleteItemById(id, !isNew)
-      } else if (trimmed !== String(prev.text || "")) {
-        var next = Model.cloneItem(prev)
+    // Rebase onto the live item in the original layer so color/fill tweaks made during edit are preserved
+    var liveList = wasBoard ? overlay.service.boardItems : overlay.service.screenItems
+    var liveItem = null
+    if (Array.isArray(liveList)) {
+      for (var li = liveList.length - 1; li >= 0; li--) {
+        if (liveList[li] && liveList[li].id === id) {
+          liveItem = liveList[li]
+          break
+        }
+      }
+    }
+    var baseItem = liveItem ? Model.cloneItem(liveItem) : prev
+    if (baseItem) {
+      if (baseItem.kind === "text" && trimmed === "") {
+        overlay.service.deleteItemById(id, !isNew, wasBoard)
+      } else if (trimmed !== String(baseItem.text || "")) {
+        var next = Model.cloneItem(baseItem)
         next.text = trimmed
         if (isNew) {
-          overlay.service.replaceItemLive(id, next)
-          overlay.service.scheduleBoardSave()
+          overlay.service.replaceItemLive(id, next, wasBoard)
+          if (wasBoard) overlay.service.scheduleBoardSave()
         } else {
-          overlay.service.commitItemUpdate(id, prev, next)
+          overlay.service.commitItemUpdate(id, baseItem, next, wasBoard)
         }
       }
     }
@@ -508,6 +577,7 @@ PanelWindow { // qmllint disable uncreatable-type
     }
   }
   onWhiteboardActiveChanged: {
+    overlay.resetInteractionState()
     if (!overlay.whiteboardActive) {
       var wasActive = overlay.prevWhiteboardActive
       overlay.prevWhiteboardActive = false
@@ -566,20 +636,7 @@ PanelWindow { // qmllint disable uncreatable-type
   }
   onBoardGridChanged: if (overlay.whiteboardActive) gridCanvas.requestPaint()
   onActiveToolChanged: {
-    overlay.activeStroke = null
-    overlay.strokeStartPt = null
-    overlay.activeShapeDraft = null
-    overlay.shapeStartPt = null
-    overlay.laserDrawing = false
-    overlay.draggingItemIds = []
-    overlay.dragStartBounds = null
-    overlay.resizingItem = false
-    overlay.resizingHandle = ""
-    overlay.marqueeActive = false
-    overlay.hoveredItemId = ""
-    overlay.hoveredHandle = ""
-    overlay.activeSnapGuides = []
-    overlay.activeSnapAnchor = null
+    overlay.resetInteractionState()
     if (overlay.editingItemId !== "") overlay.finishInlineEdit()
     if (!overlay.toolUsesColor) overlay.colorPickerOpen = false
     if (overlay.activeTool !== "shape") overlay.shapePickerOpen = false
@@ -598,19 +655,7 @@ PanelWindow { // qmllint disable uncreatable-type
   onOverlayClosingChanged: {
     if (overlay.overlayClosing) {
       if (overlay.editingItemId !== "") overlay.finishInlineEdit()
-      overlay.activeStroke = null
-      overlay.strokeStartPt = null
-      overlay.activeShapeDraft = null
-      overlay.shapeStartPt = null
-      overlay.marqueeActive = false
-      overlay.draggingItemIds = []
-      overlay.dragStartBounds = null
-      overlay.resizingItem = false
-      overlay.resizingHandle = ""
-      overlay.resizePrevSnapshot = null
-      overlay.activeSnapGuides = []
-      overlay.activeSnapAnchor = null
-      overlay.laserDrawing = false
+      overlay.resetInteractionState()
       overlay.laserPoints = []
       overlay.closePopovers()
       overlay.resetCtrlState()
@@ -651,6 +696,7 @@ PanelWindow { // qmllint disable uncreatable-type
         return
       }
       if (overlay.editingItemId !== "") overlay.finishInlineEdit()
+      overlay.resetInteractionState()
       overlay.closePopovers()
       overlay.resetCtrlState()
       overlay.resetPanState()
@@ -843,12 +889,12 @@ PanelWindow { // qmllint disable uncreatable-type
     Rectangle {
       id: boardBackdrop
       anchors.fill: parent
-      color: overlay.boardTheme === "light" ? "#F8F9FA" : Commons.Color.background
+      color: overlay.boardTheme === "light" ? "#F8F9FA" : "#111318"
       radius: Math.round(boardStage.exitRadius)
       border.width: boardStage.exitActive ? 1 : 0
       border.color: overlay.boardTheme === "light"
         ? "rgba(24, 27, 34, 0.16)"
-        : Commons.Util.alpha(Commons.Color.foreground, 0.18)
+        : "rgba(248, 250, 252, 0.18)"
     }
 
     // Layer 2: Adaptive infinite 4-quadrant dot grid
@@ -876,7 +922,7 @@ PanelWindow { // qmllint disable uncreatable-type
         ctx.scale(z, z)
         ctx.fillStyle = overlay.boardTheme === "light"
           ? "rgba(24, 27, 34, 0.16)"
-          : Commons.Util.alpha(Commons.Color.foreground, 0.16)
+          : "rgba(248, 250, 252, 0.16)"
         for (var y = minY; y <= maxY; y += step) {
           for (var x = minX; x <= maxX; x += step) {
             ctx.beginPath()
@@ -919,8 +965,10 @@ PanelWindow { // qmllint disable uncreatable-type
           if (!Model.rectIntersects(Model.itemBounds(fr), viewBounds)) continue
           if (fr.id === overlay.editingItemId) {
             var blankFrame = Model.cloneItem(fr)
-            blankFrame.text = " "
-            Model.drawShape(ctx, blankFrame, onLight)
+            if (blankFrame) {
+              blankFrame.text = " "
+              Model.drawShape(ctx, blankFrame, onLight)
+            }
           } else {
             Model.drawShape(ctx, fr, onLight)
           }
@@ -974,12 +1022,10 @@ PanelWindow { // qmllint disable uncreatable-type
             cache: true
             asynchronous: true
             Component.onCompleted: {
-              if (imgDelegate.isSvg) {
-                sourceSize = Qt.size(
-                  Math.min(2400, Math.max(1024, Math.round(imgDelegate.natW * 2))),
-                  Math.min(2400, Math.max(1024, Math.round(imgDelegate.natH * 2)))
-                )
-              }
+              var maxTex = imgDelegate.isSvg ? 2400 : 3072
+              var tw = Math.min(maxTex, Math.max(imgDelegate.isSvg ? 1024 : 64, Math.round(imgDelegate.natW * (imgDelegate.isSvg ? 2 : 1))))
+              var th = Math.min(maxTex, Math.max(imgDelegate.isSvg ? 1024 : 64, Math.round(imgDelegate.natH * (imgDelegate.isSvg ? 2 : 1))))
+              sourceSize = Qt.size(tw, th)
             }
           }
 
@@ -1036,8 +1082,10 @@ PanelWindow { // qmllint disable uncreatable-type
           if (!Model.rectIntersects(Model.itemBounds(sItem), viewBounds)) continue
           if (sItem.id === overlay.editingItemId && (sItem.kind === "sticky" || (sItem.kind === "shape" && !Model.isConnectorShape(sItem.shape)))) {
             var blankObj = Model.cloneItem(sItem)
-            blankObj.text = ""
-            Model.drawItem(ctx, blankObj, onLight)
+            if (blankObj) {
+              blankObj.text = ""
+              Model.drawItem(ctx, blankObj, onLight)
+            }
           } else {
             Model.drawItem(ctx, sItem, onLight)
           }
@@ -1174,6 +1222,11 @@ PanelWindow { // qmllint disable uncreatable-type
 
     onExited: {
       overlay.cursorInside = false
+      if (overlay.hoveredItemId !== "" || overlay.hoveredHandle !== "") {
+        overlay.hoveredItemId = ""
+        overlay.hoveredHandle = ""
+        boardItemsCanvas.requestPaint()
+      }
       if (overlay.activeTool === "laser" || overlay.activeTool === "eraser") liveCanvas.requestPaint()
     }
 
@@ -1243,7 +1296,13 @@ PanelWindow { // qmllint disable uncreatable-type
             overlay.service.selectItem(hit.id)
           }
           var dragIds = overlay.service.selectedItemIds.slice()
+          var startSnaps = []
+          for (var ds = 0; ds < dragIds.length; ds++) {
+            var dItem = overlay.service.findItemById(dragIds[ds])
+            if (dItem) startSnaps.push(Model.cloneItem(dItem))
+          }
           overlay.draggingItemIds = dragIds
+          overlay.dragStartSnapshots = startSnaps
           overlay.dragStartBounds = Model.selectionBounds(overlay.service.boardItems, dragIds)
           overlay.dragStartWX = wp.x
           overlay.dragStartWY = wp.y
@@ -1426,12 +1485,16 @@ PanelWindow { // qmllint disable uncreatable-type
         } else {
           overlay.activeSnapGuides = []
         }
-        var stepDx = targetDx - overlay.dragAppliedDx
-        var stepDy = targetDy - overlay.dragAppliedDy
-        overlay.dragAppliedDx = targetDx
-        overlay.dragAppliedDy = targetDy
-        if (stepDx !== 0 || stepDy !== 0) {
-          overlay.service.moveItemsBy(overlay.draggingItemIds, stepDx, stepDy)
+        var roundedDx = Model.round1(targetDx)
+        var roundedDy = Model.round1(targetDy)
+        if (roundedDx !== overlay.dragAppliedDx || roundedDy !== overlay.dragAppliedDy) {
+          overlay.dragAppliedDx = roundedDx
+          overlay.dragAppliedDy = roundedDy
+          for (var di = 0; di < overlay.dragStartSnapshots.length; di++) {
+            var snapItem = overlay.dragStartSnapshots[di]
+            var movedSnap = Model.translateItem(snapItem, roundedDx, roundedDy)
+            if (movedSnap) overlay.service.replaceItemLive(snapItem.id, movedSnap, true)
+          }
         }
         liveCanvas.requestPaint()
         return
@@ -1513,8 +1576,9 @@ PanelWindow { // qmllint disable uncreatable-type
           var dy = wp.y - last.y
           var minDist = 2.0 / z
           if (dx * dx + dy * dy < minDist * minDist) return
-          nextPts = existing.slice()
-          nextPts.push(wp)
+          if (existing.length >= Model.MAX_POINTS_PER_STROKE) return
+          existing.push(wp)
+          nextPts = existing
         }
         overlay.activeStroke = {
           kind: "stroke",
@@ -1577,6 +1641,7 @@ PanelWindow { // qmllint disable uncreatable-type
       if (overlay.draggingItemIds.length > 0) {
         overlay.service.commitItemsMove(overlay.draggingItemIds, overlay.dragAppliedDx, overlay.dragAppliedDy)
         overlay.draggingItemIds = []
+        overlay.dragStartSnapshots = []
         overlay.dragStartBounds = null
         overlay.dragAppliedDx = 0
         overlay.dragAppliedDy = 0
@@ -1632,20 +1697,7 @@ PanelWindow { // qmllint disable uncreatable-type
 
     onCanceled: {
       overlay.panningBoard = false
-      overlay.draggingItemIds = []
-      overlay.dragStartBounds = null
-      overlay.resizingItem = false
-      overlay.resizingHandle = ""
-      overlay.resizePrevSnapshot = null
-      overlay.marqueeActive = false
-      overlay.activeSnapGuides = []
-      overlay.activeSnapAnchor = null
-      overlay.activeStroke = null
-      overlay.strokeStartPt = null
-      overlay.activeShapeDraft = null
-      overlay.shapeStartPt = null
-      overlay.laserDrawing = false
-      if (overlay.service) overlay.service.endEraseBatch()
+      overlay.resetInteractionState()
       liveCanvas.requestPaint()
     }
 
@@ -1732,14 +1784,14 @@ PanelWindow { // qmllint disable uncreatable-type
     radius: isSticky ? Math.round(8 * overlay.boardZoom) : 4
     color: isFrame ? (overlay.onLightSurface ? "#FFFFFF" : "#181C24") : "transparent"
     border.width: (isSticky || isFrame) ? 2 : 1
-    border.color: "#3B82F6"
+    border.color: Commons.Color.accent
 
     TextEdit {
       id: inlineTextEdit
       anchors.fill: parent
       anchors.margins: inlineEditorBox.pad
       textFormat: TextEdit.PlainText
-      wrapMode: inlineEditorBox.isFrame ? TextEdit.NoWrap : TextEdit.Wrap
+      wrapMode: (inlineEditorBox.isFrame || (!inlineEditorBox.isSticky && !inlineEditorBox.isShape)) ? TextEdit.NoWrap : TextEdit.Wrap
       horizontalAlignment: (inlineEditorBox.isShape && !inlineEditorBox.isFrame) ? TextEdit.AlignHCenter : TextEdit.AlignLeft
       verticalAlignment: inlineEditorBox.isShape ? TextEdit.AlignVCenter : TextEdit.AlignTop
       selectByMouse: true
@@ -1748,7 +1800,7 @@ PanelWindow { // qmllint disable uncreatable-type
         : ((inlineEditorBox.isShape || inlineEditorBox.isFrame)
           ? (overlay.onLightSurface ? "#181B22" : "#F8FAFC")
           : (inlineEditorBox.targetItem ? Model.resolveColorHex(inlineEditorBox.targetItem.colorId, overlay.onLightSurface, false) : Commons.Color.foreground))
-      selectionColor: Commons.Util.alpha("#3B82F6", 0.30)
+      selectionColor: Commons.Util.alpha(Commons.Color.accent, 0.30)
       selectedTextColor: color
       font.family: "sans-serif"
       font.bold: inlineEditorBox.isFrame
@@ -1906,6 +1958,7 @@ PanelWindow { // qmllint disable uncreatable-type
         overlay.service.setTool("text")
         event.accepted = true
       } else if (!ctrl && event.key === Qt.Key_I && overlay.whiteboardActive) {
+        overlay.closePopovers()
         overlay.service.pickImagesFromDialog()
         event.accepted = true
       } else if (!ctrl && event.key === Qt.Key_F && overlay.whiteboardActive) {
@@ -1934,12 +1987,18 @@ PanelWindow { // qmllint disable uncreatable-type
         overlay.miniMapOpen = !overlay.miniMapOpen
         event.accepted = true
       } else if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
+        ctrlGraceTimer.stop()
+        overlay.ctrlHoldReady = false
         overlay.service.zoomIn(overlay.effectiveCursorX, overlay.effectiveCursorY)
         event.accepted = true
       } else if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
+        ctrlGraceTimer.stop()
+        overlay.ctrlHoldReady = false
         overlay.service.zoomOut(overlay.effectiveCursorX, overlay.effectiveCursorY)
         event.accepted = true
       } else if (event.key === Qt.Key_0) {
+        ctrlGraceTimer.stop()
+        overlay.ctrlHoldReady = false
         overlay.service.zoomReset()
         event.accepted = true
       } else if (!ctrl && event.key === Qt.Key_C) {
@@ -2016,16 +2075,19 @@ PanelWindow { // qmllint disable uncreatable-type
     onWidthChanged: overlay.clampToolbar()
     onHeightChanged: overlay.clampToolbar()
     onToggleColorPicker: {
+      if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.shapePickerOpen = false
       overlay.boardsPopoverOpen = false
       overlay.colorPickerOpen = !overlay.colorPickerOpen
     }
     onToggleShapePicker: {
+      if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.colorPickerOpen = false
       overlay.boardsPopoverOpen = false
       overlay.shapePickerOpen = !overlay.shapePickerOpen
     }
     onToggleBoardsPopover: {
+      if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.colorPickerOpen = false
       overlay.shapePickerOpen = false
       overlay.boardsPopoverOpen = !overlay.boardsPopoverOpen
@@ -2042,6 +2104,7 @@ PanelWindow { // qmllint disable uncreatable-type
       }
     }
     onOpenColorPickerForTool: function(toolName) {
+      if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.shapePickerOpen = false
       overlay.boardsPopoverOpen = false
       if (overlay.service) overlay.service.setTool(toolName)
@@ -2095,7 +2158,10 @@ PanelWindow { // qmllint disable uncreatable-type
       var botEdge = sb.maxY * overlay.boardZoom + overlay.boardPanY
       var above = topEdge - height - Commons.Style.space(14)
       if (above >= margin) return Math.round(above)
-      return Math.round(Math.min(overlay.height - height - margin, botEdge + Commons.Style.space(14)))
+      var maxBottom = Math.max(margin, toolbar.y - height - Commons.Style.space(10))
+      var below = botEdge + Commons.Style.space(14)
+      if (below <= maxBottom) return Math.round(below)
+      return Math.round(maxBottom)
     }
 
     onRequestColorPicker: {
@@ -2176,7 +2242,7 @@ PanelWindow { // qmllint disable uncreatable-type
     height: Commons.Style.space(38)
     width: hudRow.implicitWidth + Commons.Style.space(12)
     radius: height / 2
-    color: Commons.Util.alpha(Commons.Color.background, 0.62)
+    color: Commons.Util.alpha(Commons.Color.background, 0.72)
     border.width: 1
     border.color: Commons.Util.alpha(Commons.Color.foreground, 0.22)
 
@@ -2201,6 +2267,28 @@ PanelWindow { // qmllint disable uncreatable-type
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.icon
         }
+        ToolTip {
+          visible: mapMouse.containsMouse && !mapMouse.pressed
+          text: overlay.tr("hud.minimap", "Toggle mini-map (M)")
+          delay: 480
+          padding: 0
+          background: Ui.BorderSurface {
+            color: Commons.Color.tooltip.background
+            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
+            radius: Commons.Style.space(6)
+          }
+          contentItem: Text {
+            textFormat: Text.PlainText
+            text: overlay.tr("hud.minimap", "Toggle mini-map (M)")
+            color: Commons.Color.tooltip.text
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.caption
+            leftPadding: Commons.Style.space(8)
+            rightPadding: Commons.Style.space(8)
+            topPadding: Commons.Style.space(5)
+            bottomPadding: Commons.Style.space(5)
+          }
+        }
         MouseArea {
           id: mapMouse
           anchors.fill: parent
@@ -2222,6 +2310,28 @@ PanelWindow { // qmllint disable uncreatable-type
           color: fitMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86)
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.icon
+        }
+        ToolTip {
+          visible: fitMouse.containsMouse && !fitMouse.pressed
+          text: overlay.tr("action.fitBoard", "Fit board to content (F)")
+          delay: 480
+          padding: 0
+          background: Ui.BorderSurface {
+            color: Commons.Color.tooltip.background
+            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
+            radius: Commons.Style.space(6)
+          }
+          contentItem: Text {
+            textFormat: Text.PlainText
+            text: overlay.tr("action.fitBoard", "Fit board to content (F)")
+            color: Commons.Color.tooltip.text
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.caption
+            leftPadding: Commons.Style.space(8)
+            rightPadding: Commons.Style.space(8)
+            topPadding: Commons.Style.space(5)
+            bottomPadding: Commons.Style.space(5)
+          }
         }
         MouseArea {
           id: fitMouse
@@ -2252,6 +2362,28 @@ PanelWindow { // qmllint disable uncreatable-type
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.icon
         }
+        ToolTip {
+          visible: hudOutMouse.containsMouse && !hudOutMouse.pressed
+          text: overlay.tr("popup.zoomOut", "Zoom out")
+          delay: 480
+          padding: 0
+          background: Ui.BorderSurface {
+            color: Commons.Color.tooltip.background
+            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
+            radius: Commons.Style.space(6)
+          }
+          contentItem: Text {
+            textFormat: Text.PlainText
+            text: overlay.tr("popup.zoomOut", "Zoom out")
+            color: Commons.Color.tooltip.text
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.caption
+            leftPadding: Commons.Style.space(8)
+            rightPadding: Commons.Style.space(8)
+            topPadding: Commons.Style.space(5)
+            bottomPadding: Commons.Style.space(5)
+          }
+        }
         MouseArea {
           id: hudOutMouse
           anchors.fill: parent
@@ -2277,6 +2409,28 @@ PanelWindow { // qmllint disable uncreatable-type
           font.pixelSize: Commons.Style.font.caption
           font.bold: true
         }
+        ToolTip {
+          visible: hudPctMouse.containsMouse && !hudPctMouse.pressed
+          text: overlay.tr("action.zoomPercent", "Reset view to 100% (0)")
+          delay: 480
+          padding: 0
+          background: Ui.BorderSurface {
+            color: Commons.Color.tooltip.background
+            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
+            radius: Commons.Style.space(6)
+          }
+          contentItem: Text {
+            textFormat: Text.PlainText
+            text: overlay.tr("action.zoomPercent", "Reset view to 100% (0)")
+            color: Commons.Color.tooltip.text
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.caption
+            leftPadding: Commons.Style.space(8)
+            rightPadding: Commons.Style.space(8)
+            topPadding: Commons.Style.space(5)
+            bottomPadding: Commons.Style.space(5)
+          }
+        }
         MouseArea {
           id: hudPctMouse
           anchors.fill: parent
@@ -2298,6 +2452,28 @@ PanelWindow { // qmllint disable uncreatable-type
           color: hudInMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86)
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.icon
+        }
+        ToolTip {
+          visible: hudInMouse.containsMouse && !hudInMouse.pressed
+          text: overlay.tr("popup.zoomIn", "Zoom in")
+          delay: 480
+          padding: 0
+          background: Ui.BorderSurface {
+            color: Commons.Color.tooltip.background
+            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
+            radius: Commons.Style.space(6)
+          }
+          contentItem: Text {
+            textFormat: Text.PlainText
+            text: overlay.tr("popup.zoomIn", "Zoom in")
+            color: Commons.Color.tooltip.text
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.caption
+            leftPadding: Commons.Style.space(8)
+            rightPadding: Commons.Style.space(8)
+            topPadding: Commons.Style.space(5)
+            bottomPadding: Commons.Style.space(5)
+          }
         }
         MouseArea {
           id: hudInMouse
@@ -2333,6 +2509,7 @@ PanelWindow { // qmllint disable uncreatable-type
       overlay.colorPickerOpen = false
       overlay.refocusKeys()
     }
+    onRefocusRequested: overlay.refocusKeys()
   }
 
   // Layer 8.5: Full Miro Shape, Connector & Fill Mode Picker (Whiteboard only)
@@ -2341,7 +2518,7 @@ PanelWindow { // qmllint disable uncreatable-type
     z: 11
     service: overlay.service
     catalog: overlay.catalog
-    open: overlay.shapePickerOpen && overlay.whiteboardActive && !overlay.passThrough
+    open: overlay.shapePickerOpen && overlay.whiteboardActive && !overlay.passThrough && !overlay.overlayClosing
     visible: open || opacity > 0.01
     enabled: open
 
@@ -2366,7 +2543,7 @@ PanelWindow { // qmllint disable uncreatable-type
     z: 11
     service: overlay.service
     catalog: overlay.catalog
-    open: overlay.boardsPopoverOpen && overlay.whiteboardActive && !overlay.passThrough
+    open: overlay.boardsPopoverOpen && overlay.whiteboardActive && !overlay.passThrough && !overlay.overlayClosing
     visible: open || opacity > 0.01
     enabled: open
 
@@ -2383,5 +2560,6 @@ PanelWindow { // qmllint disable uncreatable-type
       overlay.boardsPopoverOpen = false
       overlay.refocusKeys()
     }
+    onRefocusRequested: overlay.refocusKeys()
   }
 }

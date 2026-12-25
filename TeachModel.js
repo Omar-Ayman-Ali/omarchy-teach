@@ -103,6 +103,11 @@ var HIGHLIGHTER_ALPHA = 0.50
 var MAX_HISTORY = 80
 var MAX_ITEMS = 2000
 var MAX_POINTS_PER_STROKE = 2000
+var MAX_BOARD_TOTAL_POINTS = 200000
+var MAX_WORLD_COORD = 100000
+var MAX_STROKE_WIDTH = 128
+var MAX_OBJECT_DIM = 16384
+var MAX_EXPORT_SVG_DIM = 16384
 var MAX_TEXT_LEN = 2000
 var LASER_TTL_MS = 750
 
@@ -116,7 +121,37 @@ var IMAGE_MIN_SIZE = 48
 var IMAGE_MAX_INIT_DIM = 520
 var ALLOWED_IMAGE_RE = /\.(png|jpe?g|webp|svg|gif|bmp)$/i
 var BOARD_ID_RE = /^[a-z0-9_-]{1,48}$/
+var RESERVED_ID_KEYS = ["constructor", "prototype", "__proto__", "tostring", "valueof", "hasownproperty"]
 var TEXT_DEFAULT_SIZE = 22
+
+function isReservedId(id) {
+  return RESERVED_ID_KEYS.indexOf(String(id || "").toLowerCase()) !== -1
+}
+
+function isValidBoardId(id) {
+  var s = String(id || "")
+  return BOARD_ID_RE.test(s) && !isReservedId(s)
+}
+
+function newIdSet() {
+  return Object.create(null)
+}
+
+function clampCoord(n) {
+  var v = Number(n)
+  if (!isFinite(v)) return 0
+  return round1(Math.max(-MAX_WORLD_COORD, Math.min(MAX_WORLD_COORD, v)))
+}
+
+function isColorLight(hex) {
+  var raw = String(hex || "").trim()
+  if (!isHexColor(raw)) return false
+  var r = parseInt(raw.slice(1, 3), 16)
+  var g = parseInt(raw.slice(3, 5), 16)
+  var b = parseInt(raw.slice(5, 7), 16)
+  var lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+  return lum > 0.62
+}
 
 function round1(n) {
   var v = Number(n)
@@ -160,9 +195,16 @@ function normalizeFillMode(mode) {
 function isSafeImagePath(path) {
   var p = String(path || "")
   if (!p || p.charAt(0) !== "/") return false
-  if (p.indexOf("\x00") !== -1) return false
+  if (/[\x00-\x1f\x7f]/.test(p)) return false
   if (p.indexOf("/../") !== -1 || p.slice(-3) === "/..") return false
   return ALLOWED_IMAGE_RE.test(p)
+}
+
+function isSafeAssetPath(path, assetsDir) {
+  if (!isSafeImagePath(path)) return false
+  var dir = String(assetsDir || "").replace(/\/+$/, "")
+  if (!dir || dir.charAt(0) !== "/") return false
+  return String(path).indexOf(dir + "/") === 0
 }
 
 function computeInitialImageSize(natW, natH, maxDim) {
@@ -179,7 +221,8 @@ function computeInitialImageSize(natW, natH, maxDim) {
 function sanitizeBoardId(raw) {
   var s = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "")
   if (s.length > 48) s = s.slice(0, 48).replace(/-+$/, "")
-  return BOARD_ID_RE.test(s) ? s : ""
+  if (isReservedId(s)) s = "board-" + s.slice(0, 40)
+  return isValidBoardId(s) ? s : ""
 }
 
 function sanitizeBoardName(raw, fallback) {
@@ -619,18 +662,19 @@ function cloneStroke(stroke) {
     var x = Number(p.x)
     var y = Number(p.y)
     if (!isFinite(x) || !isFinite(y)) continue
-    pts.push({ x: round1(x), y: round1(y) })
+    pts.push({ x: clampCoord(x), y: clampCoord(y) })
   }
   if (pts.length === 0) return null
   var out = {
     kind: "stroke",
     tool: stroke.tool === "highlighter" ? "highlighter" : "pen",
     colorId: normalizeColorId(stroke.colorId),
-    width: Math.max(0.75, round1(Number(stroke.width) || 3)),
+    width: Math.max(0.75, Math.min(MAX_STROKE_WIDTH, round1(Number(stroke.width) || 3))),
     points: pts
   }
-  if (stroke.id !== undefined && stroke.id !== null && String(stroke.id) !== "") {
-    out.id = String(stroke.id)
+  if (stroke.id !== undefined && stroke.id !== null) {
+    var sid = String(stroke.id)
+    if (sid !== "" && !isReservedId(sid)) out.id = sid
   }
   return out
 }
@@ -650,7 +694,8 @@ function cloneItem(item) {
   var kind = String(item.kind || "stroke")
   if (kind === "stroke") return cloneStroke(item)
 
-  var id = item.id !== undefined && item.id !== null ? String(item.id) : ""
+  var rawId = item.id !== undefined && item.id !== null ? String(item.id) : ""
+  var id = (rawId !== "" && !isReservedId(rawId)) ? rawId : ""
   if (kind === "shape") {
     var x1 = Number(item.x1)
     var y1 = Number(item.y1)
@@ -662,11 +707,11 @@ function cloneItem(item) {
       shape: normalizeShape(item.shape),
       colorId: normalizeColorId(item.colorId),
       fillMode: normalizeFillMode(item.fillMode),
-      width: Math.max(1, round1(Number(item.width) || 4)),
-      x1: round1(x1),
-      y1: round1(y1),
-      x2: round1(x2),
-      y2: round1(y2),
+      width: Math.max(1, Math.min(MAX_STROKE_WIDTH, round1(Number(item.width) || 4))),
+      x1: clampCoord(x1),
+      y1: clampCoord(y1),
+      x2: clampCoord(x2),
+      y2: clampCoord(y2),
       text: sanitizeTextPreservingNewlines(item.text, MAX_TEXT_LEN)
     }
     var shFs = Number(item.fontSize)
@@ -682,15 +727,15 @@ function cloneItem(item) {
     var iw = Number(item.w)
     var ih = Number(item.h)
     if (!isFinite(ix) || !isFinite(iy)) return null
-    var natW = Math.max(1, round1(Number(item.naturalW) || iw || 480))
-    var natH = Math.max(1, round1(Number(item.naturalH) || ih || 320))
+    var natW = Math.max(1, Math.min(MAX_OBJECT_DIM, round1(Number(item.naturalW) || iw || 480)))
+    var natH = Math.max(1, Math.min(MAX_OBJECT_DIM, round1(Number(item.naturalH) || ih || 320)))
     var img = {
       kind: "image",
       path: String(item.path),
-      x: round1(ix),
-      y: round1(iy),
-      w: Math.max(IMAGE_MIN_SIZE, round1(isFinite(iw) && iw > 0 ? iw : natW)),
-      h: Math.max(IMAGE_MIN_SIZE, round1(isFinite(ih) && ih > 0 ? ih : natH)),
+      x: clampCoord(ix),
+      y: clampCoord(iy),
+      w: Math.max(IMAGE_MIN_SIZE, Math.min(MAX_OBJECT_DIM, round1(isFinite(iw) && iw > 0 ? iw : natW))),
+      h: Math.max(IMAGE_MIN_SIZE, Math.min(MAX_OBJECT_DIM, round1(isFinite(ih) && ih > 0 ? ih : natH))),
       naturalW: natW,
       naturalH: natH
     }
@@ -705,10 +750,10 @@ function cloneItem(item) {
     var st = {
       kind: "sticky",
       colorId: normalizeColorId(item.colorId || "yellow"),
-      x: round1(sx),
-      y: round1(sy),
-      w: Math.max(STICKY_MIN_W, round1(Number(item.w) || STICKY_DEFAULT_W)),
-      h: Math.max(STICKY_MIN_H, round1(Number(item.h) || STICKY_DEFAULT_H)),
+      x: clampCoord(sx),
+      y: clampCoord(sy),
+      w: Math.max(STICKY_MIN_W, Math.min(MAX_OBJECT_DIM, round1(Number(item.w) || STICKY_DEFAULT_W))),
+      h: Math.max(STICKY_MIN_H, Math.min(MAX_OBJECT_DIM, round1(Number(item.h) || STICKY_DEFAULT_H))),
       text: sanitizeTextPreservingNewlines(item.text, MAX_TEXT_LEN)
     }
     var stFs = Number(item.fontSize)
@@ -724,8 +769,8 @@ function cloneItem(item) {
     var te = {
       kind: "text",
       colorId: normalizeColorId(item.colorId || "ink"),
-      x: round1(tx),
-      y: round1(ty),
+      x: clampCoord(tx),
+      y: clampCoord(ty),
       fontSize: Math.max(10, Math.min(96, round1(Number(item.fontSize) || TEXT_DEFAULT_SIZE))),
       text: sanitizeTextPreservingNewlines(item.text, MAX_TEXT_LEN)
     }
@@ -739,10 +784,19 @@ function cloneItem(item) {
 function cloneItems(items) {
   if (!Array.isArray(items)) return []
   var out = []
+  var seenIds = newIdSet()
+  var autoSeq = 1
   var limit = Math.min(items.length, MAX_ITEMS)
   for (var i = 0; i < limit; i++) {
     var copy = cloneItem(items[i])
-    if (copy) out.push(copy)
+    if (!copy) continue
+    if (!copy.id || seenIds[copy.id]) {
+      while (seenIds["item-" + autoSeq]) autoSeq++
+      copy.id = "item-" + autoSeq
+      autoSeq++
+    }
+    seenIds[copy.id] = true
+    out.push(copy)
   }
   return out
 }
@@ -786,7 +840,7 @@ function itemBounds(item) {
       bMinY = Math.min(bMinY, cp.y - pad)
       bMaxX = Math.max(bMaxX, cp.x + pad)
       bMaxY = Math.max(bMaxY, cp.y + pad)
-    } else if (item.shape === "frame" && item.text) {
+    } else if (item.shape === "frame") {
       bMinY -= FRAME_TITLE_H + 2
     }
     return { minX: bMinX, minY: bMinY, maxX: bMaxX, maxY: bMaxY }
@@ -814,7 +868,7 @@ function rectIntersects(a, b) {
 
 function selectionBounds(items, ids) {
   if (!Array.isArray(items) || !Array.isArray(ids) || ids.length === 0) return null
-  var wanted = {}
+  var wanted = newIdSet()
   for (var k = 0; k < ids.length; k++) wanted[String(ids[k])] = true
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
   var found = 0
@@ -902,7 +956,7 @@ function computeSnapGuides(items, movingIds, movingBounds, threshold) {
   var result = { dx: 0, dy: 0, guides: [] }
   if (!Array.isArray(items) || !movingBounds) return result
   var thr = Math.max(2, Number(threshold) || 6)
-  var skip = {}
+  var skip = newIdSet()
   if (Array.isArray(movingIds)) {
     for (var k = 0; k < movingIds.length; k++) skip[String(movingIds[k])] = true
   }
@@ -1088,7 +1142,7 @@ function itemHitTest(item, wx, wy, tolerance) {
     }
     var minX = Math.min(item.x1, item.x2) - tol * 0.5
     var maxX = Math.max(item.x1, item.x2) + tol * 0.5
-    var minY = Math.min(item.y1, item.y2) - tol * 0.5 - (item.shape === "frame" && item.text ? FRAME_TITLE_H : 0)
+    var minY = Math.min(item.y1, item.y2) - tol * 0.5 - (item.shape === "frame" ? FRAME_TITLE_H : 0)
     var maxY = Math.max(item.y1, item.y2) + tol * 0.5
     return wx >= minX && wx <= maxX && wy >= minY && wy <= maxY
   }
@@ -1234,17 +1288,19 @@ function resizeItemFromCorner(item, corner, wx, wy, keepAspect) {
     var ry2 = Math.max(copy.y1, copy.y2)
     var ax = isLeft ? rx2 : rx1
     var ay = isTop ? ry2 : ry1
-    var nw = Math.max(SHAPE_MIN_DIM, isLeft ? (ax - wx) : (wx - ax))
-    var nh = Math.max(SHAPE_MIN_DIM, isTop ? (ay - wy) : (wy - ay))
+    var rawW = isLeft ? (ax - wx) : (wx - ax)
+    var rawH = isTop ? (ay - wy) : (wy - ay)
+    var nw = Math.max(SHAPE_MIN_DIM, Math.min(MAX_OBJECT_DIM, isFinite(rawW) ? rawW : (rx2 - rx1)))
+    var nh = Math.max(SHAPE_MIN_DIM, Math.min(MAX_OBJECT_DIM, isFinite(rawH) ? rawH : (ry2 - ry1)))
     if (keepAspect === true) {
-      var sq = Math.max(nw, nh)
+      var sq = Math.min(MAX_OBJECT_DIM, Math.max(nw, nh))
       nw = sq
       nh = sq
     }
-    copy.x1 = round1(isLeft ? (ax - nw) : ax)
-    copy.y1 = round1(isTop ? (ay - nh) : ay)
-    copy.x2 = round1(copy.x1 + nw)
-    copy.y2 = round1(copy.y1 + nh)
+    copy.x1 = clampCoord(isLeft ? (ax - nw) : ax)
+    copy.y1 = clampCoord(isTop ? (ay - nh) : ay)
+    copy.x2 = clampCoord(copy.x1 + nw)
+    copy.y2 = clampCoord(copy.y1 + nh)
     return copy
   }
 
@@ -1258,14 +1314,17 @@ function applyHistoryEntry(items, entry, isUndo) {
 
   if (entry.op === "add") {
     if (isUndo) {
-      for (var i = next.length - 1; i >= 0; i--) {
-        if (next[i] && next[i].id === entry.item.id) {
-          next.splice(i, 1)
-          break
+      if (entry.item && entry.item.id) {
+        for (var i = next.length - 1; i >= 0; i--) {
+          if (next[i] && next[i].id === entry.item.id) {
+            next.splice(i, 1)
+            break
+          }
         }
       }
-    } else if (entry.item) {
-      next.push(cloneItem(entry.item))
+    } else if (entry.item && next.length < MAX_ITEMS) {
+      var addedItem = cloneItem(entry.item)
+      if (addedItem) next.push(addedItem)
     }
     return next
   }
@@ -1273,15 +1332,23 @@ function applyHistoryEntry(items, entry, isUndo) {
   if (entry.op === "remove") {
     var list = Array.isArray(entry.entries) ? entry.entries : []
     if (isUndo) {
-      var sortedAsc = list.slice().sort(function(a, b) { return a.index - b.index })
+      var sortedAsc = list.filter(function(e) { return e && e.item }).slice().sort(function(a, b) {
+        var ia = isFinite(Number(a.index)) ? Number(a.index) : next.length
+        var ib = isFinite(Number(b.index)) ? Number(b.index) : next.length
+        return ia - ib
+      })
       for (var r = 0; r < sortedAsc.length; r++) {
-        var idx = Math.max(0, Math.min(next.length, sortedAsc[r].index))
-        next.splice(idx, 0, cloneItem(sortedAsc[r].item))
+        if (next.length >= MAX_ITEMS) break
+        var clonedRem = cloneItem(sortedAsc[r].item)
+        if (!clonedRem) continue
+        var rawIdx = Number(sortedAsc[r].index)
+        var idx = isFinite(rawIdx) ? Math.max(0, Math.min(next.length, Math.floor(rawIdx))) : next.length
+        next.splice(idx, 0, clonedRem)
       }
     } else {
-      var ids = {}
+      var ids = newIdSet()
       for (var d = 0; d < list.length; d++) {
-        if (list[d] && list[d].item) ids[list[d].item.id] = true
+        if (list[d] && list[d].item && list[d].item.id) ids[list[d].item.id] = true
       }
       next = next.filter(function(it) { return !it || !ids[it.id] })
     }
@@ -1289,10 +1356,14 @@ function applyHistoryEntry(items, entry, isUndo) {
   }
 
   if (entry.op === "move") {
+    var dx = Number(entry.dx)
+    var dy = Number(entry.dy)
+    if (!isFinite(dx) || !isFinite(dy)) return next
     var sign = isUndo ? -1 : 1
     for (var m = 0; m < next.length; m++) {
       if (next[m] && next[m].id === entry.id) {
-        next[m] = translateItem(next[m], entry.dx * sign, entry.dy * sign)
+        var movedItem = translateItem(next[m], dx * sign, dy * sign)
+        if (movedItem) next[m] = movedItem
         break
       }
     }
@@ -1301,10 +1372,11 @@ function applyHistoryEntry(items, entry, isUndo) {
 
   if (entry.op === "update") {
     var target = isUndo ? entry.prev : entry.next
-    if (target) {
+    var clonedTarget = target ? cloneItem(target) : null
+    if (clonedTarget) {
       for (var u = 0; u < next.length; u++) {
         if (next[u] && next[u].id === entry.id) {
-          next[u] = cloneItem(target)
+          next[u] = clonedTarget
           break
         }
       }
@@ -1322,9 +1394,33 @@ function applyHistoryEntry(items, entry, isUndo) {
     }
     if (srcIdx !== -1) {
       var moved = next.splice(srcIdx, 1)[0]
-      var dstIdx = isUndo ? entry.fromIndex : entry.toIndex
-      dstIdx = Math.max(0, Math.min(next.length, Number(dstIdx) || 0))
+      var rawDst = Number(isUndo ? entry.fromIndex : entry.toIndex)
+      var dstIdx = isFinite(rawDst) ? Math.max(0, Math.min(next.length, Math.floor(rawDst))) : srcIdx
       next.splice(dstIdx, 0, moved)
+    }
+    return next
+  }
+
+  if (entry.op === "reorderMany") {
+    var orderIds = isUndo ? entry.prevOrderIds : entry.nextOrderIds
+    if (Array.isArray(orderIds) && orderIds.length > 0) {
+      var byId = newIdSet()
+      for (var oi = 0; oi < next.length; oi++) {
+        if (next[oi] && next[oi].id) byId[next[oi].id] = next[oi]
+      }
+      var reordered = []
+      var placed = newIdSet()
+      for (var ok = 0; ok < orderIds.length; ok++) {
+        var oid = String(orderIds[ok] || "")
+        if (oid && byId[oid] && !placed[oid]) {
+          reordered.push(byId[oid])
+          placed[oid] = true
+        }
+      }
+      for (var rem = 0; rem < next.length; rem++) {
+        if (next[rem] && !placed[next[rem].id]) reordered.push(next[rem])
+      }
+      return reordered
     }
     return next
   }
@@ -1332,13 +1428,14 @@ function applyHistoryEntry(items, entry, isUndo) {
   if (entry.op === "addMany") {
     var addList = Array.isArray(entry.items) ? entry.items : []
     if (isUndo) {
-      var remIds = {}
+      var remIds = newIdSet()
       for (var ai = 0; ai < addList.length; ai++) {
         if (addList[ai] && addList[ai].id) remIds[addList[ai].id] = true
       }
       next = next.filter(function(it) { return !it || !remIds[it.id] })
     } else {
       for (var aj = 0; aj < addList.length; aj++) {
+        if (next.length >= MAX_ITEMS) break
         var ac = cloneItem(addList[aj])
         if (ac) next.push(ac)
       }
@@ -1347,13 +1444,17 @@ function applyHistoryEntry(items, entry, isUndo) {
   }
 
   if (entry.op === "moveMany") {
+    var mdx = Number(entry.dx)
+    var mdy = Number(entry.dy)
+    if (!isFinite(mdx) || !isFinite(mdy)) return next
     var mSign = isUndo ? -1 : 1
-    var mSet = {}
+    var mSet = newIdSet()
     var mIds = Array.isArray(entry.ids) ? entry.ids : []
     for (var mk = 0; mk < mIds.length; mk++) mSet[String(mIds[mk])] = true
     for (var mm = 0; mm < next.length; mm++) {
       if (next[mm] && mSet[next[mm].id]) {
-        next[mm] = translateItem(next[mm], entry.dx * mSign, entry.dy * mSign)
+        var mmMoved = translateItem(next[mm], mdx * mSign, mdy * mSign)
+        if (mmMoved) next[mm] = mmMoved
       }
     }
     return next
@@ -1362,13 +1463,14 @@ function applyHistoryEntry(items, entry, isUndo) {
   if (entry.op === "updateMany") {
     var arr = isUndo ? entry.prevs : entry.nexts
     if (Array.isArray(arr)) {
-      var map = {}
+      var map = newIdSet()
       for (var uk = 0; uk < arr.length; uk++) {
         if (arr[uk] && arr[uk].id) map[arr[uk].id] = arr[uk]
       }
       for (var um = 0; um < next.length; um++) {
         if (next[um] && map[next[um].id]) {
-          next[um] = cloneItem(map[next[um].id])
+          var uc = cloneItem(map[next[um].id])
+          if (uc) next[um] = uc
         }
       }
     }
@@ -1679,7 +1781,7 @@ function drawFrameLabel(ctx, rx, ry, title, hex, onLightSurface) {
   roundedRectPath(ctx, rx, tabY, Math.max(54, estW), tabH, 6)
   ctx.fillStyle = hex
   ctx.fill()
-  ctx.fillStyle = onLightSurface ? "#FFFFFF" : "#111318"
+  ctx.fillStyle = isColorLight(hex) ? "#111318" : "#FFFFFF"
   ctx.textBaseline = "middle"
   ctx.fillText(label, rx + 9, tabY + tabH * 0.5)
   ctx.restore()
@@ -2278,19 +2380,21 @@ function serializeBoardIndex(indexState) {
   var src = indexState || {}
   var list = Array.isArray(src.boards) ? src.boards : []
   var cleaned = []
-  var seen = {}
+  var seen = newIdSet()
   for (var i = 0; i < list.length; i++) {
     var b = list[i]
     if (!b || typeof b !== "object") continue
     var rawId = String(b.id || "")
-    if (!BOARD_ID_RE.test(rawId) || seen[rawId]) continue
+    if (!isValidBoardId(rawId) || seen[rawId]) continue
     var bid = rawId
     seen[bid] = true
+    var rawUpdated = Number(b.updatedAt)
+    var rawCount = Number(b.itemCount)
     cleaned.push({
       id: bid,
       name: sanitizeBoardName(b.name, "Board " + (cleaned.length + 1)),
-      updatedAt: Math.max(0, Math.floor(Number(b.updatedAt) || 0)),
-      itemCount: Math.max(0, Math.floor(Number(b.itemCount) || 0))
+      updatedAt: (isFinite(rawUpdated) && rawUpdated > 0) ? Math.floor(rawUpdated) : 0,
+      itemCount: (isFinite(rawCount) && rawCount > 0) ? Math.floor(rawCount) : 0
     })
   }
   if (cleaned.length === 0) {
@@ -2319,7 +2423,7 @@ function parseBoardIndex(raw) {
     var validCount = 0
     for (var bi = 0; bi < parsed.boards.length; bi++) {
       var entry = parsed.boards[bi]
-      if (entry && typeof entry === "object" && BOARD_ID_RE.test(String(entry.id || ""))) {
+      if (entry && typeof entry === "object" && isValidBoardId(entry.id)) {
         validCount++
       }
     }
@@ -2347,7 +2451,9 @@ function xmlEscape(str) {
 function encodeFileUrl(path) {
   var p = String(path || "")
   if (!p) return ""
-  return "file://" + p.split("/").map(encodeURIComponent).join("/")
+  return "file://" + p.split("/").map(function(seg) {
+    return encodeURIComponent(seg).replace(/'/g, "%27")
+  }).join("/")
 }
 
 function svgRoundedRectPath(rx, ry, rw, rh, r) {
@@ -2505,11 +2611,11 @@ function svgClosedShapeElement(shapeName, rx, ry, rw, rh, attrs) {
       + " Q " + round1(rx) + " " + round1(ry + rh) + " " + round1(rx) + " " + round1(ry + rh - capH) + " Z"
     var capLine = "M " + round1(rx) + " " + round1(ry + capH)
       + " Q " + round1(rx + rw * 0.5) + " " + round1(ry + capH * 2) + " " + round1(rx + rw) + " " + round1(ry + capH)
-    return '<path d="' + cyl + '" ' + attrs + '/><path d="' + capLine + '" fill="none" ' + attrs.replace(/fill="[^"]*"/g, '').replace(/fill-opacity="[^"]*"/g, '') + '/>'
+    return '<path d="' + cyl + '" ' + attrs + '/><path d="' + capLine + '" fill="none" ' + attrs.replace(/fill="[^"]*"/g, "").replace(/fill-opacity="[^"]*"/g, "").replace(/\s{2,}/g, " ").trim() + '/>'
   }
   if (shapeName === "callout") {
     var bodyH = rh * 0.78
-    var cr = Math.max(4, Math.min(16, rw * 0.12, bodyH * 0.25))
+    var cr = Math.min(16, rw * 0.25, bodyH * 0.25)
     var cal = "M " + round1(rx + cr) + " " + round1(ry)
       + " L " + round1(rx + rw - cr) + " " + round1(ry)
       + " Q " + round1(rx + rw) + " " + round1(ry) + " " + round1(rx + rw) + " " + round1(ry + cr)
@@ -2525,6 +2631,24 @@ function svgClosedShapeElement(shapeName, rx, ry, rw, rh, attrs) {
     return '<path d="' + cal + '" ' + attrs + '/>'
   }
   return '<path d="' + svgRoundedRectPath(rx, ry, rw, rh, 6) + '" ' + attrs + '/>'
+}
+
+function svgMultilineText(text, cx, cy, maxW, maxH, baseFs, customFs, color) {
+  if (!text) return []
+  var explicitFs = Number(customFs)
+  var fs = (isFinite(explicitFs) && explicitFs >= 10)
+    ? Math.min(48, Math.round(explicitFs))
+    : Math.max(10, Math.min(48, Math.round(baseFs)))
+  var lh = fs * 1.28
+  var lines = svgWrappedLines(text, Math.max(1, Math.floor(maxW / (fs * 0.56))))
+  var maxL = Math.max(1, Math.floor(maxH / lh))
+  var shown = Math.min(lines.length, maxL)
+  var startY = cy - (shown * lh) * 0.5 + fs * 0.85
+  var out = []
+  for (var li = 0; li < shown; li++) {
+    out.push('<text x="' + round1(cx) + '" y="' + round1(startY + li * lh) + '" text-anchor="middle" font-family="sans-serif" font-size="' + fs + '" fill="' + color + '">' + xmlEscape(lines[li]) + '</text>')
+  }
+  return out
 }
 
 function svgShapeMarkup(shapeItem, onLightSurface) {
@@ -2547,7 +2671,7 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
     var tabY = ry - tabH - 4
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(rh) + '" rx="10" fill="' + frameBg + '" fill-opacity="' + frameOp + '" stroke="' + hex + '" stroke-opacity="0.62" stroke-width="' + round1(Math.max(1.5, Math.min(3, w * 0.5))) + '"/>')
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(tabY) + '" width="' + round1(tabW) + '" height="' + round1(tabH) + '" rx="6" fill="' + hex + '"/>')
-    parts.push('<text x="' + round1(rx + 9) + '" y="' + round1(tabY + tabH * 0.5 + 4.5) + '" font-family="sans-serif" font-size="13" font-weight="bold" fill="' + (onLightSurface ? "#FFFFFF" : "#111318") + '">' + xmlEscape(label) + '</text>')
+    parts.push('<text x="' + round1(rx + 9) + '" y="' + round1(tabY + tabH * 0.5 + 4.5) + '" font-family="sans-serif" font-size="13" font-weight="bold" fill="' + (isColorLight(hex) ? "#111318" : "#FFFFFF") + '">' + xmlEscape(label) + '</text>')
     return parts.join("\n")
   }
 
@@ -2581,10 +2705,11 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
   var attrs = fillAttr + ' stroke="' + hex + '" stroke-width="' + round1(w) + '" stroke-linecap="round" stroke-linejoin="round"'
   var strokeOnly = 'fill="none" stroke="' + hex + '" stroke-width="' + round1(w) + '" stroke-linecap="round" stroke-linejoin="round"'
   var tColor = fillMode === "solid" ? "#181B22" : (onLightSurface ? "#181B22" : "#F8FAFC")
+  var plainTextColor = onLightSurface ? "#181B22" : "#F8FAFC"
 
   if (shapeName === "actor") {
     var acx = rx + rw * 0.5
-    var headR = Math.max(6, Math.min(rw * 0.22, rh * 0.14))
+    var headR = Math.min(rw * 0.22, rh * 0.14)
     var headCy = ry + headR + 2
     var neckY = headCy + headR
     var bodyBottom = ry + rh * 0.64
@@ -2593,12 +2718,12 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
     var armSpan = rw * 0.36
     parts.push('<circle cx="' + round1(acx) + '" cy="' + round1(headCy) + '" r="' + round1(headR) + '" ' + attrs + '/>')
     parts.push('<path d="M ' + round1(acx) + ' ' + round1(neckY) + ' L ' + round1(acx) + ' ' + round1(bodyBottom) + ' M ' + round1(acx - armSpan) + ' ' + round1(armY) + ' L ' + round1(acx + armSpan) + ' ' + round1(armY) + ' M ' + round1(acx) + ' ' + round1(bodyBottom) + ' L ' + round1(acx - armSpan * 0.85) + ' ' + round1(legBottom) + ' M ' + round1(acx) + ' ' + round1(bodyBottom) + ' L ' + round1(acx + armSpan * 0.85) + ' ' + round1(legBottom) + '" ' + strokeOnly + '/>')
-    if (shapeItem.text) parts.push('<text x="' + round1(acx) + '" y="' + round1(ry + rh * 0.95) + '" text-anchor="middle" font-family="sans-serif" font-size="13" fill="' + (onLightSurface ? "#181B22" : "#F8FAFC") + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, acx, ry + rh * 0.92, rw * 0.95, rh * 0.22, 13, shapeItem.fontSize, plainTextColor))
     return parts.join("\n")
   }
   if (shapeName === "server") {
     var slotH = rh / 3
-    var ledR = Math.max(2.2, Math.min(4.2, Math.min(rw, rh) * 0.032))
+    var ledR = Math.max(1.5, Math.min(4.2, Math.min(rw, rh) * 0.032))
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(rh) + '" rx="8" ' + attrs + '/>')
     parts.push('<line x1="' + round1(rx) + '" y1="' + round1(ry + slotH) + '" x2="' + round1(rx + rw) + '" y2="' + round1(ry + slotH) + '" ' + strokeOnly + '/>')
     parts.push('<line x1="' + round1(rx) + '" y1="' + round1(ry + slotH * 2) + '" x2="' + round1(rx + rw) + '" y2="' + round1(ry + slotH * 2) + '" ' + strokeOnly + '/>')
@@ -2608,19 +2733,19 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
         parts.push('<circle cx="' + round1(rx + rw - ledR * (2.6 + sc * 3.0)) + '" cy="' + round1(ledY) + '" r="' + round1(ledR) + '" fill="' + hex + '"/>')
       }
     }
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + rw * 0.36) + '" y="' + round1(ry + rh * 0.5 + 5) + '" text-anchor="middle" font-family="sans-serif" font-size="14" fill="' + tColor + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.36, ry + rh * 0.5, rw * 0.58, rh * 0.74, 14, shapeItem.fontSize, tColor))
     return parts.join("\n")
   }
   if (shapeName === "window") {
-    var hdrH = Math.max(18, Math.min(28, rh * 0.20))
-    var wDotR = Math.max(2.4, Math.min(4, hdrH * 0.18))
+    var hdrH = Math.min(28, rh * 0.24)
+    var wDotR = Math.max(1.5, Math.min(4, hdrH * 0.18))
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(rh) + '" rx="8" ' + attrs + '/>')
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(hdrH) + '" fill="' + hex + '" fill-opacity="0.13"/>')
     parts.push('<line x1="' + round1(rx) + '" y1="' + round1(ry + hdrH) + '" x2="' + round1(rx + rw) + '" y2="' + round1(ry + hdrH) + '" ' + strokeOnly + '/>')
     for (var wd = 0; wd < 3; wd++) {
       parts.push('<circle cx="' + round1(rx + 12 + wd * (wDotR * 3.1)) + '" cy="' + round1(ry + hdrH * 0.5) + '" r="' + round1(wDotR) + '" fill="' + hex + '"/>')
     }
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + rw * 0.5) + '" y="' + round1(ry + hdrH + (rh - hdrH) * 0.5 + 5) + '" text-anchor="middle" font-family="sans-serif" font-size="15" fill="' + tColor + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.5, ry + hdrH + (rh - hdrH) * 0.5, rw * 0.78, (rh - hdrH) * 0.78, 15, shapeItem.fontSize, tColor))
     return parts.join("\n")
   }
   if (shapeName === "cube") {
@@ -2632,7 +2757,7 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
     parts.push('<polygon points="' + round1(rx) + ',' + round1(ry + cd) + ' ' + round1(rx + cd) + ',' + round1(ry) + ' ' + round1(rx + rw) + ',' + round1(ry) + ' ' + round1(rx + fw) + ',' + round1(ry + cd) + '" ' + topFill + ' stroke="' + hex + '" stroke-width="' + round1(w) + '" stroke-linejoin="round"/>')
     parts.push('<polygon points="' + round1(rx + fw) + ',' + round1(ry + cd) + ' ' + round1(rx + rw) + ',' + round1(ry) + ' ' + round1(rx + rw) + ',' + round1(ry + fh) + ' ' + round1(rx + fw) + ',' + round1(ry + rh) + '" ' + sideFill + ' stroke="' + hex + '" stroke-width="' + round1(w) + '" stroke-linejoin="round"/>')
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry + cd) + '" width="' + round1(fw) + '" height="' + round1(fh) + '" ' + attrs + '/>')
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + fw * 0.5) + '" y="' + round1(ry + cd + fh * 0.5 + 5) + '" text-anchor="middle" font-family="sans-serif" font-size="14" fill="' + tColor + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + fw * 0.5, ry + cd + fh * 0.5, fw * 0.78, fh * 0.74, 14, shapeItem.fontSize, tColor))
     return parts.join("\n")
   }
   if (shapeName === "table") {
@@ -2641,7 +2766,7 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(rh) + '" rx="6" ' + attrs + '/>')
     parts.push('<rect x="' + round1(rx) + '" y="' + round1(ry) + '" width="' + round1(rw) + '" height="' + round1(rowH) + '" fill="' + hex + '" fill-opacity="0.14"/>')
     parts.push('<path d="M ' + round1(rx) + ' ' + round1(ry + rowH) + ' H ' + round1(rx + rw) + ' M ' + round1(rx) + ' ' + round1(ry + rowH * 2) + ' H ' + round1(rx + rw) + ' M ' + round1(rx + colW) + ' ' + round1(ry) + ' V ' + round1(ry + rh) + ' M ' + round1(rx + colW * 2) + ' ' + round1(ry) + ' V ' + round1(ry + rh) + '" ' + strokeOnly + '/>')
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + rw * 0.5) + '" y="' + round1(ry + rowH * 0.5 + 5) + '" text-anchor="middle" font-family="sans-serif" font-size="14" fill="' + tColor + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.5, ry + rowH * 0.5, rw * 0.85, rowH * 0.85, 14, shapeItem.fontSize, tColor))
     return parts.join("\n")
   }
   if (shapeName === "axes") {
@@ -2659,7 +2784,7 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
     parts.push('<path d="M ' + round1(ox) + ' ' + round1(ry + rh) + ' V ' + round1(ry + 2) + ' M ' + round1(rx) + ' ' + round1(oy) + ' H ' + round1(rx + rw - 2) + tickD + '" ' + strokeOnly + '/>')
     parts.push(svgArrowHeadPolygon(ox, ry, ox, ry + 18, axHead, hex))
     parts.push(svgArrowHeadPolygon(rx + rw, oy, rx + rw - 18, oy, axHead, hex))
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + rw * 0.7) + '" y="' + round1(ry + rh * 0.18) + '" text-anchor="middle" font-family="sans-serif" font-size="14" fill="' + (onLightSurface ? "#181B22" : "#F8FAFC") + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.7, ry + rh * 0.18, rw * 0.5, rh * 0.3, 14, shapeItem.fontSize, plainTextColor))
     return parts.join("\n")
   }
   if (shapeName === "brace") {
@@ -2674,28 +2799,15 @@ function svgShapeMarkup(shapeItem, onLightSurface) {
       + " L " + round1(bx - curveR * 1.4) + " " + round1(ry + rh - curveR * 1.2)
       + " Q " + round1(bx - curveR * 1.4) + " " + round1(ry + rh) + " " + round1(bx) + " " + round1(ry + rh)
     parts.push('<path d="' + bD + '" ' + strokeOnly + '/>')
-    if (shapeItem.text) parts.push('<text x="' + round1(rx + rw * 0.5) + '" y="' + round1(midY + 5) + '" text-anchor="middle" font-family="sans-serif" font-size="14" fill="' + (onLightSurface ? "#181B22" : "#F8FAFC") + '">' + xmlEscape(shapeItem.text) + '</text>')
+    parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.5, midY, Math.max(40, rw), rh * 0.6, 14, shapeItem.fontSize, plainTextColor))
     return parts.join("\n")
   }
 
   parts.push(svgClosedShapeElement(shapeName, rx, ry, rw, rh, attrs))
 
-  if (shapeItem.text) {
-    var explicitFs = Number(shapeItem.fontSize)
-    var fs = (isFinite(explicitFs) && explicitFs >= 10)
-      ? Math.min(48, Math.round(explicitFs))
-      : Math.max(12, Math.min(20, Math.round(Math.min(rw, rh) * 0.16)))
-    var lh = fs * 1.28
-    var textH = shapeName === "callout" ? rh * 0.78 : rh
-    var lines = svgWrappedLines(shapeItem.text, Math.floor((rw * 0.74) / (fs * 0.56)))
-    var maxL = Math.max(1, Math.floor((textH * 0.74) / lh))
-    var shown = Math.min(lines.length, maxL)
-    var startY = ry + (textH - shown * lh) * 0.5 + fs * 0.85
-    var tColor = fillMode === "solid" ? "#181B22" : (onLightSurface ? "#181B22" : "#F8FAFC")
-    for (var li = 0; li < shown; li++) {
-      parts.push('<text x="' + round1(rx + rw * 0.5) + '" y="' + round1(startY + li * lh) + '" text-anchor="middle" font-family="sans-serif" font-size="' + fs + '" fill="' + tColor + '">' + xmlEscape(lines[li]) + '</text>')
-    }
-  }
+  var textH = shapeName === "callout" ? rh * 0.78 : rh
+  var baseFs = Math.max(12, Math.min(20, Math.round(Math.min(rw, rh) * 0.16)))
+  parts = parts.concat(svgMultilineText(shapeItem.text, rx + rw * 0.5, ry + textH * 0.5, rw * 0.74, textH * 0.74, baseFs, shapeItem.fontSize, tColor))
   return parts.join("\n")
 }
 
@@ -2704,7 +2816,8 @@ function exportBoardSvg(state) {
   var theme = normalizeBoardTheme(src.boardTheme)
   var onLight = theme === "light"
   var showGrid = src.boardGrid !== false
-  var bgHex = String(src.backgroundHex || (onLight ? "#F8F9FA" : "#111318"))
+  var defaultBg = onLight ? "#F8F9FA" : "#111318"
+  var bgHex = isHexColor(src.backgroundHex) ? String(src.backgroundHex).toUpperCase() : defaultBg
   var items = Array.isArray(src.items) ? cloneItems(src.items) : []
 
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
@@ -2724,8 +2837,8 @@ function exportBoardSvg(state) {
     maxX = Math.ceil(maxX + margin)
     maxY = Math.ceil(maxY + margin)
   }
-  var vbW = Math.max(320, maxX - minX)
-  var vbH = Math.max(240, maxY - minY)
+  var vbW = Math.max(320, Math.min(MAX_EXPORT_SVG_DIM, maxX - minX))
+  var vbH = Math.max(240, Math.min(MAX_EXPORT_SVG_DIM, maxY - minY))
 
   var maxBytes = Number(src.maxBytes)
   var hasCap = isFinite(maxBytes) && maxBytes > 0
@@ -2847,13 +2960,15 @@ function parseBoardState(raw) {
     var parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.items)) return fallback
     var cam = parsed.camera && typeof parsed.camera === "object" ? parsed.camera : {}
+    var rawZoom = cam.zoom
+    var parsedZoom = (rawZoom === undefined || rawZoom === null) ? 1.0 : clampBoardZoom(rawZoom)
     var items = cloneItems(parsed.items)
     return {
       ok: true,
       boardTheme: normalizeBoardTheme(parsed.boardTheme),
       boardGrid: parsed.boardGrid !== false,
       camera: {
-        zoom: clampBoardZoom(cam.zoom !== undefined ? cam.zoom : 1.0),
+        zoom: parsedZoom,
         panX: round1(cam.panX || 0),
         panY: round1(cam.panY || 0)
       },

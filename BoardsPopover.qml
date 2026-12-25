@@ -15,15 +15,19 @@ Item {
   readonly property color fg: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.74)
+  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
   readonly property string activeBoardId: popover.service ? popover.service.activeBoardId : "default"
-  readonly property string activeBoardName: popover.service ? popover.service.activeBoardName : "Board 1"
+  readonly property string activeBoardName: popover.service ? popover.service.activeBoardName : popover.tr("boards.defaultName", "Board 1")
+  readonly property string readOnlyReason: popover.service
+    ? (popover.service.boardLoadError || popover.service.indexLoadError || "")
+    : ""
   readonly property var boardsList: popover.service ? popover.service.boardsList : []
   readonly property bool saveFlash: !!popover.service && popover.service.saveFlash
 
   property bool editMode: false
 
   signal closeRequested()
+  signal refocusRequested()
 
   function tr(key, fallback) {
     return popover.catalog ? popover.catalog.t(key) : fallback
@@ -46,6 +50,7 @@ Item {
     if (nextName && popover.service) {
       popover.service.renameBoard(popover.activeBoardId, nextName)
     }
+    if (popover.open) popover.refocusRequested()
   }
 
   onOpenChanged: {
@@ -152,6 +157,7 @@ Item {
             Keys.onEscapePressed: function(event) {
               popover.editMode = false
               renameInput.focus = false
+              popover.refocusRequested()
               event.accepted = true
             }
           }
@@ -265,6 +271,31 @@ Item {
               onClicked: if (popover.service) popover.service.saveBoardNow()
             }
           }
+        }
+      }
+
+      Rectangle {
+        visible: popover.readOnlyReason !== ""
+        width: parent.width
+        implicitHeight: roText.implicitHeight + Commons.Style.space(8)
+        height: implicitHeight
+        radius: Commons.Style.space(6)
+        color: Commons.Util.alpha(popover.urgent, 0.14)
+        border.width: 1
+        border.color: Commons.Util.alpha(popover.urgent, 0.40)
+
+        Text {
+          id: roText
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.margins: Commons.Style.space(6)
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: popover.tr("boards.readOnly", "Read-only — preserving existing file (%1)").arg(popover.readOnlyReason)
+          color: popover.fg
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.caption
         }
       }
 
@@ -383,6 +414,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                      if (popover.editMode) popover.commitRename()
                       if (popover.service) popover.service.deleteBoard(boardRow.modelData.id)
                     }
                   }

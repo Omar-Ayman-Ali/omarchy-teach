@@ -89,6 +89,7 @@ Rectangle {
 
   opacity: miniMap.open ? 1.0 : 0.0
   visible: opacity > 0.01
+  enabled: miniMap.open
 
   Behavior on opacity {
     NumberAnimation {
@@ -102,6 +103,8 @@ Rectangle {
   onBoardPanXChanged: if (miniMap.open) mapCanvas.requestPaint()
   onBoardPanYChanged: if (miniMap.open) mapCanvas.requestPaint()
   onBoardThemeChanged: if (miniMap.open) mapCanvas.requestPaint()
+  onViewWidthChanged: if (miniMap.open) mapCanvas.requestPaint()
+  onViewHeightChanged: if (miniMap.open) mapCanvas.requestPaint()
   onOpenChanged: if (miniMap.open) mapCanvas.requestPaint()
 
   Canvas {
@@ -166,6 +169,7 @@ Rectangle {
 
   MouseArea {
     anchors.fill: parent
+    enabled: miniMap.open
     cursorShape: pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
     acceptedButtons: Qt.LeftButton
     preventStealing: true

@@ -27,7 +27,7 @@ Item {
   readonly property color fg: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.62)
+  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.72)
   readonly property string activeTool: service ? service.activeTool : "pen"
   readonly property string activeShape: service ? service.activeShape : "arrow"
   readonly property bool isHighlighter: activeTool === "highlighter"
@@ -257,14 +257,14 @@ Item {
       }
       IconBtn {
         glyph: "\u{F1484}"
-        tip: toolbar.tr("action.laser", "Laser pointer (3)")
+        tip: toolbar.tr("action.laser", "Laser pointer (3) · Click again or right-click for color")
         selected: toolbar.activeTool === "laser"
         onTriggered: toolbar.handleInkToolClick("laser")
         onRightTriggered: toolbar.openColorPickerForTool("laser")
       }
       IconBtn {
         glyph: "\u{F01FE}"
-        tip: toolbar.tr("action.eraser", "Eraser (4)")
+        tip: toolbar.tr("action.eraser", "Eraser (4) · [ / ] to resize")
         selected: toolbar.activeTool === "eraser"
         onTriggered: if (toolbar.service) toolbar.service.setTool("eraser")
       }
@@ -369,7 +369,9 @@ Item {
 
         ToolTip {
           visible: colorDotMouse.containsMouse && !colorDotMouse.pressed
-          text: toolbar.tr("action.palette", "Color & size (P)")
+          text: (toolbar.activeTool === "pen" || toolbar.activeTool === "highlighter" || toolbar.activeTool === "shape")
+            ? toolbar.tr("action.palette", "Color & size (P)")
+            : toolbar.tr("action.paletteColor", "Color (P)")
           delay: 480
           padding: 0
           background: Ui.BorderSurface {
@@ -379,7 +381,9 @@ Item {
           }
           contentItem: Text {
             textFormat: Text.PlainText
-            text: toolbar.tr("action.palette", "Color & size (P)")
+            text: (toolbar.activeTool === "pen" || toolbar.activeTool === "highlighter" || toolbar.activeTool === "shape")
+              ? toolbar.tr("action.palette", "Color & size (P)")
+              : toolbar.tr("action.paletteColor", "Color (P)")
             color: Commons.Color.tooltip.text
             font.family: Commons.Style.font.family
             font.pixelSize: Commons.Style.font.caption
@@ -523,16 +527,22 @@ Item {
       IconBtn {
         visible: toolbar.whiteboardActive
         glyph: (toolbar.service && toolbar.service.saveFlash) ? "\u{F012C}" : "\u{F0818}"
-        tip: toolbar.tr("action.boards", "Boards, save & export (Ctrl+S) · Right-click to save now")
+        tip: toolbar.tr("action.boards", "Boards & export · Right-click to save now (Ctrl+S)")
         selected: toolbar.boardsPopoverOpen || (!!toolbar.service && toolbar.service.saveFlash)
         onTriggered: toolbar.toggleBoardsPopover()
         onRightTriggered: if (toolbar.service) toolbar.service.saveBoardNow()
       }
       IconBtn {
         glyph: "\u{F054C}"
-        tip: toolbar.tr("action.undo", "Undo (Ctrl+Z) · Right-click to redo")
+        tip: (!!toolbar.service && !toolbar.service.canUndo && toolbar.service.canRedo)
+          ? toolbar.tr("action.redo", "Redo (Ctrl+Y / Ctrl+Shift+Z)")
+          : toolbar.tr("action.undo", "Undo (Ctrl+Z) · Right-click to redo (Ctrl+Y / Ctrl+Shift+Z)")
         interactive: !!toolbar.service && (toolbar.service.canUndo || toolbar.service.canRedo)
-        onTriggered: if (toolbar.service) toolbar.service.undo()
+        onTriggered: {
+          if (!toolbar.service) return
+          if (toolbar.service.canUndo) toolbar.service.undo()
+          else toolbar.service.redo()
+        }
         onRightTriggered: if (toolbar.service) toolbar.service.redo()
       }
       IconBtn {

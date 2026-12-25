@@ -16,6 +16,7 @@ Ui.PopupCard {
   readonly property bool spotlightLocked: !!popup.service && popup.service.spotlightLocked
   readonly property string activeTool: popup.service ? popup.service.activeTool : "pen"
   readonly property real zoomFactor: popup.service ? popup.service.effectiveZoom : 1.0
+  readonly property real minZoomFactor: popup.whiteboardActive ? Model.BOARD_MIN_ZOOM : Model.MIN_ZOOM
   readonly property real maxZoomFactor: popup.service ? popup.service.effectiveMaxZoom : Model.MAX_ZOOM
   readonly property bool isZoomed: !!popup.service && popup.service.isZoomed
   readonly property int strokeCount: popup.service ? popup.service.strokeCount : 0
@@ -118,7 +119,7 @@ Ui.PopupCard {
         iconText: "\u{F1484}"
         iconSize: Commons.Style.font.iconLarge
         tooltipText: popup.catalog.t("tool.laser")
-        selected: popup.overlayOpen && popup.activeTool === "laser"
+        selected: popup.overlayOpen && !popup.whiteboardActive && popup.activeTool === "laser"
         onClicked: {
           popup.widget.close()
           if (popup.service) popup.service.openOverlay("laser", false)
@@ -162,8 +163,8 @@ Ui.PopupCard {
       Ui.Button {
         width: Commons.Style.space(38)
         iconText: "\u{F06EC}"
-        tooltipText: popup.catalog.t("action.zoomOut")
-        enabled: popup.zoomFactor > Model.MIN_ZOOM + 0.01
+        tooltipText: popup.catalog.t("popup.zoomOut")
+        enabled: popup.zoomFactor > popup.minZoomFactor + 0.01
         opacity: enabled ? 1.0 : 0.35
         onClicked: if (popup.service) popup.service.zoomOut()
       }
@@ -179,7 +180,7 @@ Ui.PopupCard {
       Ui.Button {
         width: Commons.Style.space(38)
         iconText: "\u{F06ED}"
-        tooltipText: popup.catalog.t("action.zoomIn")
+        tooltipText: popup.catalog.t("popup.zoomIn")
         enabled: popup.zoomFactor < popup.maxZoomFactor - 0.01
         opacity: enabled ? 1.0 : 0.35
         onClicked: if (popup.service) popup.service.zoomIn()

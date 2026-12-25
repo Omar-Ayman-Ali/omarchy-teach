@@ -15,7 +15,7 @@ Item {
   readonly property bool hexEditing: hexInput.activeFocus
   readonly property color fg: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.74)
+  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
   readonly property bool onLightSurface: !!popover.service && popover.service.onLightSurface
   readonly property string activeTool: popover.service ? popover.service.activeTool : "pen"
   readonly property bool isHighlighter: popover.activeTool === "highlighter"
@@ -34,6 +34,7 @@ Item {
   property bool internalUpdate: false
 
   signal closeRequested()
+  signal refocusRequested()
 
   function tr(key, fallback) {
     return popover.catalog ? popover.catalog.t(key) : fallback
@@ -67,8 +68,10 @@ Item {
     if (!hexInput.activeFocus) {
       hexInput.text = hex.toUpperCase()
     }
-    svCanvas.requestPaint()
-    hueCanvas.requestPaint()
+    if (popover.open && popover.customExpanded) {
+      svCanvas.requestPaint()
+      hueCanvas.requestPaint()
+    }
   }
 
   function applyHsv(nextHue, nextSat, nextVal) {
@@ -84,7 +87,9 @@ Item {
       popover.service.setColor(hex)
       popover.internalUpdate = false
     }
-    svCanvas.requestPaint()
+    if (popover.open && popover.customExpanded) {
+      svCanvas.requestPaint()
+    }
   }
 
   function applyHexText(closeAfter) {
@@ -158,7 +163,10 @@ Item {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton | Qt.RightButton
       onPressed: function(mouse) {
-        if (hexInput.activeFocus) hexInput.focus = false
+        if (hexInput.activeFocus) {
+          hexInput.focus = false
+          popover.refocusRequested()
+        }
         mouse.accepted = true
       }
     }
@@ -330,6 +338,7 @@ Item {
             anchors.fill: parent
             visible: popover.open && popover.customExpanded
             onPaint: {
+              if (!popover.open || !popover.customExpanded) return
               var ctx = getContext("2d")
               if (width <= 0 || height <= 0) return
               ctx.clearRect(0, 0, width, height)
@@ -363,7 +372,7 @@ Item {
             y: Math.round((1 - popover.val) * svBox.height - height / 2)
             color: popover.resolvedHex
             border.width: 2
-            border.color: "#FFFFFF"
+            border.color: Model.isColorLight(popover.resolvedHex) ? "#111318" : "#FFFFFF"
           }
 
           MouseArea {
@@ -376,7 +385,10 @@ Item {
               popover.applyHsv(popover.hue, s, v)
             }
             onPressed: function(mouse) {
-              hexInput.focus = false
+              if (hexInput.activeFocus) {
+                hexInput.focus = false
+                popover.refocusRequested()
+              }
               updateFromMouse(mouse.x, mouse.y)
             }
             onPositionChanged: function(mouse) {
@@ -395,6 +407,7 @@ Item {
             anchors.fill: parent
             visible: popover.open && popover.customExpanded
             onPaint: {
+              if (!popover.open || !popover.customExpanded) return
               var ctx = getContext("2d")
               if (width <= 0 || height <= 0) return
               ctx.clearRect(0, 0, width, height)
@@ -431,7 +444,10 @@ Item {
               popover.applyHsv(h, popover.sat, popover.val)
             }
             onPressed: function(mouse) {
-              hexInput.focus = false
+              if (hexInput.activeFocus) {
+                hexInput.focus = false
+                popover.refocusRequested()
+              }
               updateHue(mouse.x)
             }
             onPositionChanged: function(mouse) {
@@ -466,7 +482,16 @@ Item {
             validator: RegularExpressionValidator {
               regularExpression: /^#?[0-9A-Fa-f]{0,6}$/
             }
-            onAccepted: popover.applyHexText(true)
+            onAccepted: {
+              popover.applyHexText(true)
+              popover.refocusRequested()
+            }
+            onActiveFocusChanged: {
+              if (!activeFocus) {
+                hexInput.text = popover.resolvedHex.toUpperCase()
+                if (popover.open) popover.refocusRequested()
+              }
+            }
             Keys.onEscapePressed: function(event) {
               hexInput.text = popover.resolvedHex.toUpperCase()
               hexInput.focus = false
@@ -530,7 +555,7 @@ Item {
             x: Math.round(popover.widthRatio * Math.max(0, sizeSlider.width - width))
             color: popover.resolvedHex
             border.width: 2
-            border.color: "#FFFFFF"
+            border.color: Model.isColorLight(popover.resolvedHex) ? "#111318" : "#FFFFFF"
           }
 
           MouseArea {
@@ -544,7 +569,10 @@ Item {
               popover.service.setActiveWidth(nextW)
             }
             onPressed: function(mouse) {
-              hexInput.focus = false
+              if (hexInput.activeFocus) {
+                hexInput.focus = false
+                popover.refocusRequested()
+              }
               updateWidth(mouse.x)
             }
             onPositionChanged: function(mouse) {

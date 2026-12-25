@@ -15,7 +15,7 @@ Item {
 
   readonly property color fg: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.74)
+  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
   readonly property string activeShape: popover.service ? popover.service.activeShape : "arrow"
   readonly property string activeShapeFill: popover.service ? popover.service.activeShapeFill : "tint"
 

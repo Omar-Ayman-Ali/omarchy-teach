@@ -7,6 +7,7 @@ import "TeachModel.js" as Model
 Ui.BarWidget {
   id: root
   moduleName: "io.github.omar-ayman-ali.teach"
+  readonly property bool acceptsUnderFullscreen: true
 
   readonly property var service: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
     ? root.bar.shell.serviceFor(root.moduleName)
@@ -57,6 +58,7 @@ Ui.BarWidget {
   onServiceChanged: configureService()
   onServiceSettingsChanged: configureService()
   onBarSessionLockedChanged: {
+    if (root.barSessionLocked) root.popupOpen = false
     if (root.service && typeof root.service.setSessionLocked === "function") {
       root.service.setSessionLocked(root.barSessionLocked)
     }
@@ -94,6 +96,9 @@ Ui.BarWidget {
     if (toolId === "laser") return strings.t("tool.laser")
     if (toolId === "eraser") return strings.t("tool.eraser")
     if (toolId === "cursor") return strings.t("tool.cursor")
+    if (toolId === "sticky") return strings.t("tool.sticky")
+    if (toolId === "shape") return strings.t("tool.shape")
+    if (toolId === "text") return strings.t("tool.text")
     return strings.t("tool.pen")
   }
 
@@ -142,9 +147,16 @@ Ui.BarWidget {
       id: horizontalButton
       visible: !root.vertical
       anchors.verticalCenter: parent.verticalCenter
-      x: root.fixedEdge === "start" ? 0
-        : (root.fixedEdge === "end" ? Math.max(0, parent.width - width)
-        : Math.round((parent.width - width) / 2))
+      x: {
+        var edge = root.fixedEdge
+        if (root.LayoutMirroring.enabled) {
+          if (edge === "start") edge = "end"
+          else if (edge === "end") edge = "start"
+        }
+        return edge === "start" ? 0
+          : (edge === "end" ? Math.max(0, parent.width - width)
+          : Math.round((parent.width - width) / 2))
+      }
       bar: root.bar
       text: root.barGlyph
       labelText: root.barZoomLabel

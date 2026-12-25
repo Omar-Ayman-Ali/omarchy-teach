@@ -23,7 +23,7 @@ Item {
   readonly property color fg: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.66)
+  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.76)
   readonly property int btnSize: Commons.Style.space(28)
 
   readonly property string fillGlyph: {

@@ -6,7 +6,7 @@ A minimal teaching toolkit plugin (`service` + `bar-widget`) for Omarchy 4.5 / 4
 
 ## Features
 
-- **Minimal bar widget**: Compact bar button supporting horizontal and vertical bars, `fixedEdge`, `underFullscreen`, all Omarchy themes, and transparent bars. Shows the active zoom factor beside the icon when zoomed in.
+- **Minimal bar widget**: Compact bar button supporting horizontal and vertical bars, `fixedEdge`, `underFullscreen` (`acceptsUnderFullscreen: true`), all Omarchy themes, and transparent bars. On horizontal bars, shows the active zoom factor beside the icon when zoomed in.
 - **Screen annotation overlay**: Fullscreen layer-shell canvas with smooth quadratic midpoint curves, Shift straight-line snapping, vivid fluorescent translucent highlighter layered beneath pen strokes, eraser with single-gesture undo, and cursor pass-through mode.
 - **Fading laser pointer**: Glowing comet trail that fades smoothly over 750ms plus a crisp live laser dot (zero CPU timer usage when idle).
 - **Miro-style infinite persistent whiteboard**: Unbounded 4-quadrant canvas with adaptive dot grid, smooth continuous zoom from `20%` to `800%` (true lossless vector rendering), viewport culling, **Sticky notes** (`N`), **Vector text** (`T`), **Select/move/resize** (`V`) with **marquee multi-select**, `Shift+Click` group selection, **4-corner anchor resizing**, **smart alignment snap guides**, **magnetic connector snapping** (hold `Alt` to bypass), a floating **contextual object quick-bar**, an interactive **mini-map** (`M`), duplicate (`Ctrl+D`), z-ordering (`Ctrl+]`/`Ctrl+[`), arrow-key nudge, live recoloring & text sizing of selected objects, bottom-right zoom & fit HUD (`F`), lightweight delta undo/redo, and RDP stroke simplification.
@@ -37,7 +37,7 @@ A minimal teaching toolkit plugin (`service` + `bar-widget`) for Omarchy 4.5 / 4
 - Optional CLI helpers for clipboard/export/fallback picker: `wl-paste` (clipboard images), `rsvg-convert` or `magick` (2× PNG export), `zenity` (fallback file picker)
 - Nerd Font monospace icons (included with Omarchy's default `JetBrainsMono Nerd Font`)
 
-No external daemons, no second Quickshell process, no network access, and no privileged helpers.
+No external daemons, no second Quickshell process, and no privileged helpers. `rsvg-convert`/`magick` policy governs remote refs in imported untrusted SVGs; Teach itself performs no network requests and rejects DTD/entity declarations and external `href` references during SVG export/rasterization.
 
 ## Installation
 
@@ -122,7 +122,7 @@ omarchy-shell io.github.omar-ayman-ali.teach tool shape
 omarchy-shell io.github.omar-ayman-ali.teach shape diamond
 omarchy-shell io.github.omar-ayman-ali.teach fill solid
 omarchy-shell io.github.omar-ayman-ali.teach color "#FF55AA"
-omarchy-shell io.github.omar-ayman-ali.teach size 36
+omarchy-shell io.github.omar-ayman-ali.teach size 12
 omarchy-shell io.github.omar-ayman-ali.teach addImage /path/to/diagram.png
 omarchy-shell io.github.omar-ayman-ali.teach pasteImage
 omarchy-shell io.github.omar-ayman-ali.teach save
@@ -172,8 +172,8 @@ Configurable inline under the widget entry in `~/.config/omarchy/shell.json` (or
 
 ## Data & Exports
 
-- Saved boards & index: `~/.local/state/omarchy-teach/index.json` and `~/.local/state/omarchy-teach/boards/*.json` (unreadable or invalid existing files are preserved read-only instead of overwritten)
-- Lossless copied images: `~/.local/state/omarchy-teach/assets/` (up to 20 MB per image, up to 32 files per import batch)
+- Saved boards & index: `~/.local/state/omarchy-teach/index.json` and `~/.local/state/omarchy-teach/boards/*.json` (up to 100 boards; unreadable or invalid existing files are preserved read-only instead of overwritten)
+- Lossless copied images: `~/.local/state/omarchy-teach/assets/` (up to 20 MB per image, up to 32 files per import batch, non-symlink regular files only)
 - Exported SVG / 2× PNG files: `~/Pictures/Teach/` (up to 20 MB raw SVG / 64 MB embedded SVG, max 4 active + pending exports / 24 MB total)
 
 ## Removal
