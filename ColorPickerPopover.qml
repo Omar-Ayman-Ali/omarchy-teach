@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import qs.Commons as Commons
 import qs.Ui as Ui
 import "TeachModel.js" as Model
@@ -13,9 +12,8 @@ Item {
   property bool open: false
 
   readonly property bool hexEditing: hexInput.activeFocus
-  readonly property color fg: Commons.Color.foreground
+  readonly property color fg: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
   readonly property bool onLightSurface: !!popover.service && popover.service.onLightSurface
   readonly property string activeTool: popover.service ? popover.service.activeTool : "pen"
   readonly property bool isHighlighter: popover.activeTool === "highlighter"
@@ -54,6 +52,32 @@ Item {
     if (colorId === "purple") return tr("color.purple", "Purple")
     if (colorId === "pink") return tr("color.pink", "Pink")
     return String(colorId || "")
+  }
+
+  function focusSelected() {
+    for (var i = 0; i < presets.count; i++) {
+      var item = presets.itemAt(i)
+      if (item && item.tabStop) {
+        item.forceActiveFocus(Qt.TabFocusReason)
+        return
+      }
+    }
+  }
+
+  function focusPreset(index) {
+    var item = presets.itemAt(Math.max(0, Math.min(presets.count - 1, index)))
+    if (item) item.forceActiveFocus(Qt.TabFocusReason)
+  }
+
+  function nudgeSize(delta) {
+    if (popover.service) popover.service.setActiveWidth(popover.activeToolWidth + delta)
+  }
+
+  function isPreset(colorId) {
+    for (var i = 0; i < Model.COLORS.length; i++) {
+      if (Model.COLORS[i].id === colorId) return true
+    }
+    return false
   }
 
   function syncFromActiveColor() {
@@ -148,15 +172,11 @@ Item {
     }
   }
 
-  Rectangle {
+  DockSurface {
     id: card
     width: popover.width
     implicitHeight: col.implicitHeight + Commons.Style.space(24)
     height: implicitHeight
-    radius: Commons.Style.space(14)
-    color: popover.surfaceBg
-    border.width: 1
-    border.color: Commons.Util.alpha(popover.fg, 0.22)
 
     // Block clicks from falling through to the drawing canvas
     MouseArea {
@@ -178,75 +198,95 @@ Item {
       y: Commons.Style.space(12)
       spacing: Commons.Style.space(10)
 
+      PopoverHeading {
+        width: parent.width
+        title: popover.tr("colors.title", "Color")
+        value: popover.isPreset(popover.activeColorId) ? popover.colorLabel(popover.activeColorId) : popover.resolvedHex.toUpperCase()
+      }
+
       // 12 vibrant color circles (6x2 grid)
       Grid {
         id: presetGrid
         width: parent.width
         columns: 6
         rowSpacing: Commons.Style.space(6)
-        columnSpacing: Math.max(2, Math.floor((width - Commons.Style.space(28) * 6) / 5))
+        columnSpacing: Math.max(2, Math.floor((width - Commons.Style.space(30) * 6) / 5))
 
         Repeater {
+          id: presets
           model: Model.COLORS
 
           Item {
             id: presetItem
             required property var modelData
-            width: Commons.Style.space(28)
+            required property int index
+            width: Commons.Style.space(30)
             height: width
 
             readonly property bool selected: popover.activeColorId === modelData.id
             readonly property string swatchHex: Model.resolveColorHex(modelData.id, popover.onLightSurface, popover.isHighlighter)
+            // One Tab stop for the grid; arrows move within it.
+            readonly property bool tabStop: selected || (index === 0 && !popover.isPreset(popover.activeColorId))
+
+            function choose() {
+              if (popover.service) popover.service.setColor(presetItem.modelData.id)
+            }
+
+            activeFocusOnTab: tabStop
+            Accessible.role: Accessible.RadioButton
+            Accessible.name: popover.colorLabel(modelData.id)
+            Accessible.checked: selected
+            Accessible.onPressAction: choose()
+
+            Keys.onReturnPressed: choose()
+            Keys.onEnterPressed: choose()
+            Keys.onSpacePressed: choose()
+            Keys.onLeftPressed: popover.focusPreset(index - 1)
+            Keys.onRightPressed: popover.focusPreset(index + 1)
+            Keys.onUpPressed: popover.focusPreset(index - 6)
+            Keys.onDownPressed: popover.focusPreset(index + 6)
 
             Rectangle {
-              anchors.centerIn: parent
-              width: Commons.Style.space(26)
-              height: width
+              anchors.fill: parent
               radius: width / 2
               color: "transparent"
               border.width: presetItem.selected ? 2 : 0
-              border.color: presetItem.selected ? popover.fg : "transparent"
+              border.color: popover.fg
+            }
 
-              Rectangle {
-                anchors.centerIn: parent
-                width: Commons.Style.space(20)
-                height: width
-                radius: width / 2
-                color: presetItem.swatchHex
-                border.width: 1
-                border.color: Commons.Util.alpha(popover.fg, presetMouse.containsMouse ? 0.65 : 0.22)
-                scale: presetMouse.pressed ? 0.88 : (presetMouse.containsMouse ? 1.1 : 1.0)
-                Behavior on scale {
-                  NumberAnimation {
-                    duration: Commons.Style.duration(120)
-                    easing.type: Easing.Bezier
-                    easing.bezierCurve: Commons.Style.easeOut
-                  }
+            Rectangle {
+              anchors.centerIn: parent
+              width: Commons.Style.space(22)
+              height: width
+              radius: width / 2
+              color: presetItem.swatchHex
+              border.width: 1
+              border.color: Commons.Util.alpha(popover.fg, presetMouse.containsMouse ? 0.8 : 0.35)
+              scale: presetMouse.pressed ? 0.9 : (presetMouse.containsMouse ? 1.08 : 1.0)
+              Behavior on scale {
+                NumberAnimation {
+                  duration: Commons.Style.duration(120)
+                  easing.type: Easing.Bezier
+                  easing.bezierCurve: Commons.Style.easeOut
                 }
               }
             }
 
-            ToolTip {
-              visible: presetMouse.containsMouse && !presetMouse.pressed
+            // Focus ring sits outside the selection ring.
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: -Commons.Style.space(3)
+              visible: presetItem.activeFocus
+              radius: width / 2
+              color: "transparent"
+              border.width: Math.max(2, Commons.Style.space(2))
+              border.color: popover.accent
+            }
+
+            Ui.PanelToolTip {
+              visible: (presetMouse.containsMouse && !presetMouse.pressed) || presetItem.activeFocus
               text: popover.colorLabel(presetItem.modelData.id)
-              delay: 420
-              padding: 0
-              background: Ui.BorderSurface {
-                color: Commons.Color.tooltip.background
-                borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-                radius: Commons.Style.space(6)
-              }
-              contentItem: Text {
-                textFormat: Text.PlainText
-                text: popover.colorLabel(presetItem.modelData.id)
-                color: Commons.Color.tooltip.text
-                font.family: Commons.Style.font.family
-                font.pixelSize: Commons.Style.font.caption
-                leftPadding: Commons.Style.space(8)
-                rightPadding: Commons.Style.space(8)
-                topPadding: Commons.Style.space(5)
-                bottomPadding: Commons.Style.space(5)
-              }
+              fontSize: Commons.Style.font.caption
             }
 
             MouseArea {
@@ -254,71 +294,20 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (popover.service) popover.service.setColor(presetItem.modelData.id)
-              }
+              onClicked: presetItem.choose()
             }
           }
         }
       }
 
-      // Compact toggle pill for custom HSV / hex picker
-      Rectangle {
+      ActionButton {
         width: parent.width
-        height: Commons.Style.space(28)
-        radius: height / 2
-        color: customToggleMouse.containsMouse || popover.customExpanded
-          ? Commons.Util.alpha(popover.fg, 0.10)
-          : Commons.Util.alpha(popover.fg, 0.05)
-
-        Behavior on color { ColorAnimation { duration: Commons.Style.duration(120) } }
-
-        Row {
-          anchors.left: parent.left
-          anchors.leftMargin: Commons.Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Commons.Style.space(7)
-
-          Rectangle {
-            width: Commons.Style.space(12)
-            height: width
-            radius: width / 2
-            anchors.verticalCenter: parent.verticalCenter
-            color: popover.resolvedHex
-            border.width: 1
-            border.color: Commons.Util.alpha(popover.fg, 0.35)
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: popover.resolvedHex.toUpperCase()
-            color: Commons.Util.alpha(popover.fg, 0.90)
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-          }
-        }
-
-        Text {
-          anchors.right: parent.right
-          anchors.rightMargin: Commons.Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: "\u{F03D8}"
-          color: popover.customExpanded ? popover.accent : Commons.Util.alpha(popover.fg, 0.65)
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.body
-        }
-
-        MouseArea {
-          id: customToggleMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: {
-            popover.customExpanded = !popover.customExpanded
-            if (popover.customExpanded) popover.syncFromActiveColor()
-          }
+        iconText: "\u{F03D8}"
+        text: popover.tr("colors.custom", "Custom color")
+        selected: popover.customExpanded
+        onClicked: {
+          popover.customExpanded = !popover.customExpanded
+          if (popover.customExpanded) popover.syncFromActiveColor()
         }
       }
 
@@ -468,6 +457,9 @@ Item {
 
           TextInput {
             id: hexInput
+            activeFocusOnTab: visible
+            Accessible.role: Accessible.EditableText
+            Accessible.name: popover.tr("colors.hex", "Hex color")
             anchors.fill: parent
             anchors.leftMargin: Commons.Style.space(8)
             anchors.rightMargin: Commons.Style.space(8)
@@ -502,32 +494,50 @@ Item {
         }
       }
 
-      // Minimal single-row size slider directly under color choice (pen & highlighter)
+      // Stroke size (pen, highlighter and shape)
       Rectangle {
         visible: popover.showSizeControl
         width: parent.width
         height: 1
-        color: Commons.Util.alpha(popover.fg, 0.12)
+        color: Commons.Util.alpha(popover.fg, 0.16)
       }
 
-      Row {
+      PopoverHeading {
         visible: popover.showSizeControl
         width: parent.width
-        spacing: Commons.Style.space(8)
+        section: true
+        title: popover.tr("colors.size", "Size")
+        value: Commons.I18n.formatNumber(popover.activeToolWidth)
+      }
 
-        Rectangle {
-          width: Commons.Style.space(4)
-          height: width
-          radius: width / 2
-          anchors.verticalCenter: parent.verticalCenter
-          color: Commons.Util.alpha(popover.fg, 0.55)
-        }
+      Column {
+        visible: popover.showSizeControl
+        width: parent.width
 
         Item {
           id: sizeSlider
-          width: parent.width - Commons.Style.space(4) - Commons.Style.space(10) - sizeValueText.implicitWidth - parent.spacing * 3
-          height: Commons.Style.space(20)
-          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width
+          height: Commons.Style.space(22)
+
+          activeFocusOnTab: visible
+          Accessible.role: Accessible.Slider
+          Accessible.name: popover.tr("colors.size", "Size") + " " + popover.activeToolWidth
+          Accessible.onIncreaseAction: popover.nudgeSize(1)
+          Accessible.onDecreaseAction: popover.nudgeSize(-1)
+          Keys.onLeftPressed: popover.nudgeSize(-1)
+          Keys.onDownPressed: popover.nudgeSize(-1)
+          Keys.onRightPressed: popover.nudgeSize(1)
+          Keys.onUpPressed: popover.nudgeSize(1)
+
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: -Commons.Style.space(3)
+            visible: sizeSlider.activeFocus
+            radius: Commons.Style.cornerRadius
+            color: "transparent"
+            border.width: Math.max(2, Commons.Style.space(2))
+            border.color: popover.accent
+          }
 
           Rectangle {
             anchors.left: parent.left
@@ -535,7 +545,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             height: Commons.Style.space(3)
             radius: height / 2
-            color: Commons.Util.alpha(popover.fg, 0.18)
+            color: Commons.Util.alpha(popover.fg, 0.28)
 
             Rectangle {
               anchors.left: parent.left
@@ -579,24 +589,6 @@ Item {
               if (pressed) updateWidth(mouse.x)
             }
           }
-        }
-
-        Rectangle {
-          width: Commons.Style.space(10)
-          height: width
-          radius: width / 2
-          anchors.verticalCenter: parent.verticalCenter
-          color: Commons.Util.alpha(popover.fg, 0.55)
-        }
-
-        Text {
-          id: sizeValueText
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: Commons.I18n.formatNumber(popover.activeToolWidth)
-          color: Commons.Util.alpha(popover.fg, 0.72)
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.caption
         }
       }
     }

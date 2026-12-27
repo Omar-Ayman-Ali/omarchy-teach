@@ -107,6 +107,9 @@ omarchy plugin enable io.github.omar-ayman-ali.teach --section right
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
 | `C` | Clear current layer (undoable) |
+| `Tab` / `Shift+Tab` | Move through the toolbar, popovers and zoom HUD |
+| `Enter` / `Space` | Press the focused button (`Shift+Enter` for its right-click action) |
+| `Arrow keys` in a popover | Move between colors, shapes or boards; change the size on the size slider |
 | `Esc` | Close active popover, deselect, or close overlay |
 
 Drag anywhere on the floating pill's background to reposition it; double-click the pill to re-center at the bottom. Right-click the Image icon to paste from clipboard, right-click the Save/Boards icon to save immediately, right-click the Undo button to redo, and right-click zoom icons to reset to `1.0×`.

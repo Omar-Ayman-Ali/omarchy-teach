@@ -1,8 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import qs.Commons as Commons
-import qs.Ui as Ui
 import "TeachModel.js" as Model
 
 Item {
@@ -24,10 +22,6 @@ Item {
   signal dragStarted(real screenX, real screenY)
   signal dragMoved(real screenX, real screenY)
 
-  readonly property color fg: Commons.Color.foreground
-  readonly property color accent: Commons.Color.accent
-  readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.72)
   readonly property string activeTool: service ? service.activeTool : "pen"
   readonly property string activeShape: service ? service.activeShape : "arrow"
   readonly property bool isHighlighter: activeTool === "highlighter"
@@ -49,38 +43,10 @@ Item {
     || (whiteboardActive && activeTool === "cursor" && !!service && (service.selectedItemIds.length > 0 || service.selectedItemId !== ""))
   readonly property int btnSize: Commons.Style.space(36)
 
-  readonly property string shapeGlyph: {
-    if (activeShape === "rect") return "\u{F0763}"
-    if (activeShape === "roundRect") return "\u{F0B5A}"
-    if (activeShape === "pill") return "\u{F0402}"
-    if (activeShape === "ellipse") return "\u{F0766}"
-    if (activeShape === "diamond") return "\u{F070C}"
-    if (activeShape === "triangle") return "\u{F0537}"
-    if (activeShape === "parallelogram") return "\u{F08B6}"
-    if (activeShape === "trapezoid") return "\u{F0234}"
-    if (activeShape === "hexagon") return "\u{F02D9}"
-    if (activeShape === "star") return "\u{F04D2}"
-    if (activeShape === "blockArrow") return "\u{F0055}"
-    if (activeShape === "chevron") return "\u{F0734}"
-    if (activeShape === "cloud") return "\u{F0163}"
-    if (activeShape === "cylinder") return "\u{F085A}"
-    if (activeShape === "document") return "\u{F0224}"
-    if (activeShape === "actor") return "\u{F0013}"
-    if (activeShape === "server") return "\u{F048B}"
-    if (activeShape === "window") return "\u{F08C6}"
-    if (activeShape === "cube") return "\u{F01A7}"
-    if (activeShape === "table") return "\u{F04F1}"
-    if (activeShape === "axes") return "\u{F0D25}"
-    if (activeShape === "brace") return "\u{F0169}"
-    if (activeShape === "callout") return "\u{F0365}"
-    if (activeShape === "frame") return "\u{F01A0}"
-    if (activeShape === "doubleArrow") return "\u{F0E73}"
-    if (activeShape === "elbowArrow") return "\u{F0E54}"
-    if (activeShape === "curvedArrow") return "\u{F0558}"
-    if (activeShape === "dashedArrow") return "\u{F055A}"
-    if (activeShape === "line") return "\u{F055B}"
-    return "\u{F005C}"
-  }
+  readonly property bool hasSizeControl: activeTool === "pen" || activeTool === "highlighter" || activeTool === "shape"
+  readonly property int activeSize: service ? service.activeToolWidth : Model.PEN_DEFAULT_WIDTH
+  readonly property real sizeRatio: Math.max(0, Math.min(1, (activeSize - Model.minWidthFor(activeTool))
+    / Math.max(1, Model.maxWidthFor(activeTool) - Model.minWidthFor(activeTool))))
 
   function tr(key, fallback) {
     return catalog ? catalog.t(key) : fallback
@@ -109,110 +75,28 @@ Item {
     }
   }
 
-  component IconBtn: Rectangle {
-    id: btn
-    property string glyph: ""
-    property string tip: ""
-    property bool selected: false
-    property bool danger: false
-    property bool interactive: true
-    property int buttonSize: toolbar.btnSize
-    property color foreground: toolbar.fg
-    property color accentColor: toolbar.accent
-    property color dangerColor: toolbar.urgent
+  component Divider: Item {
+    width: Commons.Style.space(10)
+    height: toolbar.btnSize
 
-    signal triggered()
-    signal rightTriggered()
-
-    implicitWidth: buttonSize
-    implicitHeight: buttonSize
-    radius: Math.round(buttonSize / 2)
-    opacity: interactive ? 1.0 : 0.30
-
-    readonly property bool hot: interactive && btnMouse.containsMouse
-    color: !interactive ? "transparent"
-      : (btnMouse.pressed ? Commons.Util.alpha(danger ? dangerColor : (selected ? accentColor : foreground), 0.22)
-      : (selected ? Commons.Util.alpha(accentColor, 0.18)
-      : (hot ? Commons.Util.alpha(danger ? dangerColor : foreground, 0.10) : "transparent")))
-
-    Behavior on color { ColorAnimation { duration: Commons.Style.duration(120) } }
-
-    Text {
+    Rectangle {
       anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: btn.glyph
-      color: btn.selected ? btn.accentColor
-        : (btn.danger && btn.hot ? btn.dangerColor
-        : (btn.hot ? btn.foreground : Commons.Util.alpha(btn.foreground, 0.86)))
-      font.family: Commons.Style.font.family
-      font.pixelSize: Commons.Style.font.iconLarge
-      scale: btnMouse.pressed ? 0.90 : 1.0
-      Behavior on scale {
-        NumberAnimation {
-          duration: Commons.Style.duration(130)
-          easing.type: Easing.Bezier
-          easing.bezierCurve: Commons.Style.easeOut
-        }
-      }
+      width: 1
+      height: Math.round(toolbar.btnSize * 0.5)
+      color: Commons.Util.alpha(Commons.Color.popups.text, 0.24)
     }
-
-    ToolTip {
-      visible: btn.tip !== "" && btnMouse.containsMouse && !btnMouse.pressed
-      text: btn.tip
-      delay: 480
-      padding: 0
-      background: Ui.BorderSurface {
-        color: Commons.Color.tooltip.background
-        borderSpec: Commons.Border.flat(Commons.Util.alpha(toolbar.fg, 0.22), 1)
-        radius: Commons.Style.space(6)
-      }
-      contentItem: Text {
-        textFormat: Text.PlainText
-        text: btn.tip
-        color: Commons.Color.tooltip.text
-        font.family: Commons.Style.font.family
-        font.pixelSize: Commons.Style.font.caption
-        leftPadding: Commons.Style.space(8)
-        rightPadding: Commons.Style.space(8)
-        topPadding: Commons.Style.space(5)
-        bottomPadding: Commons.Style.space(5)
-      }
-    }
-
-    MouseArea {
-      id: btnMouse
-      anchors.fill: parent
-      enabled: btn.interactive
-      hoverEnabled: true
-      cursorShape: btn.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
-      acceptedButtons: Qt.LeftButton | Qt.RightButton
-      onClicked: function(mouse) {
-        if (mouse.button === Qt.RightButton) btn.rightTriggered()
-        else btn.triggered()
-      }
-    }
-  }
-
-  component Hairline: Rectangle {
-    width: 1
-    height: Math.round(toolbar.btnSize * 0.44)
-    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-    color: Commons.Util.alpha(toolbar.fg, 0.14)
   }
 
   implicitWidth: pill.implicitWidth
   implicitHeight: pill.implicitHeight
 
-  Rectangle {
+  DockSurface {
     id: pill
-    implicitWidth: row.implicitWidth + Commons.Style.space(16)
+    quiet: true
+    implicitWidth: row.implicitWidth + Commons.Style.space(12)
     implicitHeight: toolbar.btnSize + Commons.Style.space(12)
     width: implicitWidth
     height: implicitHeight
-    radius: Math.round(height / 2)
-    color: toolbar.surfaceBg
-    border.width: 1
-    border.color: Commons.Util.alpha(toolbar.fg, 0.22)
 
     MouseArea {
       id: dragArea
@@ -241,267 +125,197 @@ Item {
       spacing: Commons.Style.space(2)
 
       // 1. Primary tools
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F03EB}"
         tip: toolbar.tr("action.pen", "Pen (1) · Click again for color & size")
-        selected: toolbar.activeTool === "pen"
+        active: toolbar.activeTool === "pen"
         onTriggered: toolbar.handleInkToolClick("pen")
-        onRightTriggered: toolbar.openColorPickerForTool("pen")
+        onAlternate: toolbar.openColorPickerForTool("pen")
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F0652}"
         tip: toolbar.tr("action.highlighter", "Highlighter (2) · Click again for color & size")
-        selected: toolbar.activeTool === "highlighter"
+        active: toolbar.activeTool === "highlighter"
         onTriggered: toolbar.handleInkToolClick("highlighter")
-        onRightTriggered: toolbar.openColorPickerForTool("highlighter")
+        onAlternate: toolbar.openColorPickerForTool("highlighter")
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F1484}"
         tip: toolbar.tr("action.laser", "Laser pointer (3) · Click again or right-click for color")
-        selected: toolbar.activeTool === "laser"
+        active: toolbar.activeTool === "laser"
         onTriggered: toolbar.handleInkToolClick("laser")
-        onRightTriggered: toolbar.openColorPickerForTool("laser")
+        onAlternate: toolbar.openColorPickerForTool("laser")
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F01FE}"
         tip: toolbar.tr("action.eraser", "Eraser (4) · [ / ] to resize")
-        selected: toolbar.activeTool === "eraser"
+        active: toolbar.activeTool === "eraser"
         onTriggered: if (toolbar.service) toolbar.service.setTool("eraser")
       }
-      IconBtn {
-        glyph: "\u{F01C1}"
+      DockButton {
+        size: toolbar.btnSize
+        glyph: "\u{F01C0}"
         tip: toolbar.whiteboardActive
           ? toolbar.tr("action.select", "Select & move (5 / V)")
           : toolbar.tr("action.cursor", "Cursor pass-through (5 / V)")
-        selected: toolbar.activeTool === "cursor"
+        active: toolbar.activeTool === "cursor"
         onTriggered: if (toolbar.service) toolbar.service.setTool("cursor")
       }
 
       // Miro whiteboard-only creation icons (Sticky, Shape, Text)
-      Item {
-        visible: toolbar.whiteboardActive
-        width: Commons.Style.space(10)
-        height: toolbar.btnSize
-        Hairline { anchors.centerIn: parent }
-      }
-      IconBtn {
+      Divider { visible: toolbar.whiteboardActive }
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: "\u{F039B}"
         tip: toolbar.tr("action.sticky", "Sticky note (N)")
-        selected: toolbar.activeTool === "sticky"
+        active: toolbar.activeTool === "sticky"
         onTriggered: if (toolbar.service) toolbar.service.setTool("sticky")
-        onRightTriggered: toolbar.openColorPickerForTool("sticky")
+        onAlternate: toolbar.openColorPickerForTool("sticky")
       }
-      IconBtn {
+      DockButton {
+        id: shapeButton
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
-        glyph: toolbar.shapeGlyph
         tip: toolbar.tr("action.shape", "Shapes (R) · Click again or right-click to switch")
-        selected: toolbar.activeTool === "shape" || toolbar.shapePickerOpen
+        active: toolbar.activeTool === "shape" || toolbar.shapePickerOpen
         onTriggered: toolbar.handleShapeClick()
-        onRightTriggered: {
+        onAlternate: {
           if (toolbar.service) toolbar.service.setTool("shape")
           toolbar.toggleShapePicker()
         }
+
+        ShapeIcon {
+          anchors.centerIn: parent
+          shape: toolbar.activeShape
+          ink: shapeButton.contentInk
+        }
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: "\u{F0284}"
         tip: toolbar.tr("action.text", "Text (T)")
-        selected: toolbar.activeTool === "text"
+        active: toolbar.activeTool === "text"
         onTriggered: if (toolbar.service) toolbar.service.setTool("text")
-        onRightTriggered: toolbar.openColorPickerForTool("text")
+        onAlternate: toolbar.openColorPickerForTool("text")
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: "\u{F0976}"
         tip: toolbar.tr("action.image", "Insert image (I) · Right-click to paste clipboard (Ctrl+V)")
         onTriggered: toolbar.requestPickImage()
-        onRightTriggered: toolbar.requestPasteImage()
+        onAlternate: toolbar.requestPasteImage()
       }
 
-      // 2. Single active color dot (opens color & size popover)
-      Item {
+      // 2. Active colour and size (opens the colour & size popover)
+      Divider { visible: toolbar.showInkControls }
+
+      DockButton {
+        id: colorChip
         visible: toolbar.showInkControls
-        width: Commons.Style.space(10)
-        height: toolbar.btnSize
-        Hairline { anchors.centerIn: parent }
-      }
+        size: toolbar.btnSize
+        width: toolbar.hasSizeControl ? Commons.Style.space(58) : size
+        toggled: toolbar.colorPickerOpen
+        tip: toolbar.hasSizeControl
+          ? toolbar.tr("action.palette", "Color & size (P)")
+          : toolbar.tr("action.paletteColor", "Color (P)")
+        onTriggered: toolbar.toggleColorPicker()
+        onAlternate: toolbar.toggleColorPicker()
 
-      Rectangle {
-        id: colorDotBtn
-        visible: toolbar.showInkControls
-        width: toolbar.btnSize
-        height: toolbar.btnSize
-        radius: width / 2
-        color: toolbar.colorPickerOpen
-          ? Commons.Util.alpha(toolbar.accent, 0.16)
-          : (colorDotMouse.containsMouse ? Commons.Util.alpha(toolbar.fg, 0.10) : "transparent")
-
-        Behavior on color { ColorAnimation { duration: Commons.Style.duration(120) } }
-
-        Rectangle {
+        Row {
           anchors.centerIn: parent
-          width: Commons.Style.space(22)
-          height: width
-          radius: width / 2
-          color: "transparent"
-          border.width: toolbar.colorPickerOpen ? 2 : 0
-          border.color: toolbar.colorPickerOpen ? toolbar.accent : "transparent"
+          spacing: Commons.Style.space(4)
 
-          Rectangle {
-            anchors.centerIn: parent
-            width: Commons.Style.space(16)
+          Item {
+            width: Commons.Style.space(22)
             height: width
-            radius: width / 2
-            color: toolbar.activeColorHex
-            border.width: 1
-            border.color: Commons.Util.alpha(toolbar.fg, colorDotMouse.containsMouse ? 0.65 : 0.35)
-            scale: colorDotMouse.pressed ? 0.88 : (colorDotMouse.containsMouse ? 1.08 : 1.0)
-            Behavior on scale {
-              NumberAnimation {
-                duration: Commons.Style.duration(130)
-                easing.type: Easing.Bezier
-                easing.bezierCurve: Commons.Style.easeOut
-              }
+            anchors.verticalCenter: parent.verticalCenter
+
+            // The dot grows with the stroke size.
+            Rectangle {
+              anchors.centerIn: parent
+              width: toolbar.hasSizeControl
+                ? Math.round(Commons.Style.space(8) + toolbar.sizeRatio * Commons.Style.space(14))
+                : Commons.Style.space(18)
+              height: width
+              radius: width / 2
+              color: toolbar.activeColorHex
+              border.width: 1
+              border.color: Commons.Util.alpha(Commons.Color.popups.text, 0.6)
             }
           }
-        }
 
-        ToolTip {
-          visible: colorDotMouse.containsMouse && !colorDotMouse.pressed
-          text: (toolbar.activeTool === "pen" || toolbar.activeTool === "highlighter" || toolbar.activeTool === "shape")
-            ? toolbar.tr("action.palette", "Color & size (P)")
-            : toolbar.tr("action.paletteColor", "Color (P)")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(toolbar.fg, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
+          Text {
+            visible: toolbar.hasSizeControl
+            width: Commons.Style.space(18)
+            anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: (toolbar.activeTool === "pen" || toolbar.activeTool === "highlighter" || toolbar.activeTool === "shape")
-              ? toolbar.tr("action.palette", "Color & size (P)")
-              : toolbar.tr("action.paletteColor", "Color (P)")
-            color: Commons.Color.tooltip.text
+            text: Commons.I18n.formatNumber(toolbar.activeSize)
+            color: Commons.Color.popups.text
             font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
+            font.pixelSize: Commons.Style.font.bodySmall
           }
-        }
-
-        MouseArea {
-          id: colorDotMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: toolbar.toggleColorPicker()
         }
       }
 
       // 3. Zoom icons (Screen mode only; Whiteboard has bottom-right Miro HUD)
-      Item {
-        visible: !toolbar.whiteboardActive
-        width: Commons.Style.space(10)
-        height: toolbar.btnSize
-        Hairline { anchors.centerIn: parent }
-      }
+      Divider { visible: !toolbar.whiteboardActive }
 
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: !toolbar.whiteboardActive
         glyph: "\u{F06EC}"
         tip: toolbar.tr("action.zoomOut", "Zoom out (-) · Right-click to reset")
         interactive: toolbar.zoomFactor > Model.MIN_ZOOM + 0.01
         onTriggered: if (toolbar.service) toolbar.service.zoomOut()
-        onRightTriggered: if (toolbar.service) toolbar.service.zoomReset()
+        onAlternate: if (toolbar.service) toolbar.service.zoomReset()
       }
 
-      Rectangle {
+      DockButton {
         visible: !toolbar.whiteboardActive && toolbar.isZoomed
-        anchors.verticalCenter: parent.verticalCenter
-        width: zoomBadgeText.implicitWidth + Commons.Style.space(12)
-        height: Commons.Style.space(24)
-        radius: height / 2
-        color: zoomBadgeMouse.containsMouse
-          ? Commons.Util.alpha(toolbar.accent, 0.24)
-          : Commons.Util.alpha(toolbar.accent, 0.14)
-
-        Text {
-          id: zoomBadgeText
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: toolbar.formatZoomLabel(toolbar.zoomFactor)
-          color: toolbar.accent
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.caption
-          font.bold: true
-        }
-
-        ToolTip {
-          visible: zoomBadgeMouse.containsMouse
-          text: toolbar.tr("action.zoomReset", "Reset zoom to 1.0× (0)")
-          delay: 420
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(toolbar.fg, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: toolbar.tr("action.zoomReset", "Reset zoom to 1.0× (0)")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-
-        MouseArea {
-          id: zoomBadgeMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (toolbar.service) toolbar.service.zoomReset()
-        }
+        size: toolbar.btnSize
+        width: Commons.Style.space(48)
+        glyph: toolbar.formatZoomLabel(toolbar.zoomFactor)
+        glyphSize: Commons.Style.font.bodySmall
+        tip: toolbar.tr("action.zoomReset", "Reset zoom to 1.0× (0)")
+        onTriggered: if (toolbar.service) toolbar.service.zoomReset()
       }
 
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: !toolbar.whiteboardActive
         glyph: "\u{F06ED}"
         tip: toolbar.tr("action.zoomIn", "Zoom in (+) · Right-click to reset")
         interactive: toolbar.zoomFactor < toolbar.maxZoomFactor - 0.01
         onTriggered: if (toolbar.service) toolbar.service.zoomIn()
-        onRightTriggered: if (toolbar.service) toolbar.service.zoomReset()
+        onAlternate: if (toolbar.service) toolbar.service.zoomReset()
       }
 
-      Item {
-        width: Commons.Style.space(10)
-        height: toolbar.btnSize
-        Hairline { anchors.centerIn: parent }
-      }
+      Divider {}
 
       // 4. Spotlight & Whiteboard
-      IconBtn {
-        glyph: "\u{F04AD}"
+      DockButton {
+        size: toolbar.btnSize
+        glyph: "\u{F0244}"
         tip: toolbar.tr("action.spotlight", "Spotlight (Hold Ctrl or press S · Scroll to resize)")
-        selected: !!toolbar.service && toolbar.service.spotlightLocked
+        toggled: !!toolbar.service && toolbar.service.spotlightLocked
         onTriggered: if (toolbar.service) toolbar.service.toggleSpotlight()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F0428}"
         tip: toolbar.tr("action.whiteboard", "Whiteboard (W)")
-        selected: toolbar.whiteboardActive
+        toggled: toolbar.whiteboardActive
         onTriggered: if (toolbar.service) toolbar.service.toggleWhiteboard()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: toolbar.boardTheme === "light" ? "\u{F0594}" : "\u{F0599}"
         tip: toolbar.boardTheme === "light"
@@ -509,30 +323,29 @@ Item {
           : toolbar.tr("action.boardThemeLight", "Light whiteboard (B)")
         onTriggered: if (toolbar.service) toolbar.service.toggleBoardTheme()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: "\u{F15FF}"
         tip: toolbar.tr("action.boardGrid", "Dot grid (G)")
-        selected: toolbar.boardGrid
+        toggled: toolbar.boardGrid
         onTriggered: if (toolbar.service) toolbar.service.toggleBoardGrid()
       }
 
-      Item {
-        width: Commons.Style.space(10)
-        height: toolbar.btnSize
-        Hairline { anchors.centerIn: parent }
-      }
+      Divider {}
 
       // 5. Boards/Save / Undo / Clear / Close
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         visible: toolbar.whiteboardActive
         glyph: (toolbar.service && toolbar.service.saveFlash) ? "\u{F012C}" : "\u{F0818}"
         tip: toolbar.tr("action.boards", "Boards & export · Right-click to save now (Ctrl+S)")
-        selected: toolbar.boardsPopoverOpen || (!!toolbar.service && toolbar.service.saveFlash)
+        toggled: toolbar.boardsPopoverOpen || (!!toolbar.service && toolbar.service.saveFlash)
         onTriggered: toolbar.toggleBoardsPopover()
-        onRightTriggered: if (toolbar.service) toolbar.service.saveBoardNow()
+        onAlternate: if (toolbar.service) toolbar.service.saveBoardNow()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F054C}"
         tip: (!!toolbar.service && !toolbar.service.canUndo && toolbar.service.canRedo)
           ? toolbar.tr("action.redo", "Redo (Ctrl+Y / Ctrl+Shift+Z)")
@@ -543,16 +356,18 @@ Item {
           if (toolbar.service.canUndo) toolbar.service.undo()
           else toolbar.service.redo()
         }
-        onRightTriggered: if (toolbar.service) toolbar.service.redo()
+        onAlternate: if (toolbar.service) toolbar.service.redo()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F0A7A}"
         tip: toolbar.tr("action.clear", "Clear layer (C)")
         danger: true
         interactive: !!toolbar.service && toolbar.service.strokeCount > 0
         onTriggered: if (toolbar.service) toolbar.service.clearActive()
       }
-      IconBtn {
+      DockButton {
+        size: toolbar.btnSize
         glyph: "\u{F0156}"
         tip: toolbar.tr("action.close", "Close (Esc)")
         danger: true

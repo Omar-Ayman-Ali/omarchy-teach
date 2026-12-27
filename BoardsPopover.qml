@@ -1,8 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import qs.Commons as Commons
-import qs.Ui as Ui
 
 Item {
   id: popover
@@ -12,10 +10,9 @@ Item {
   property bool open: false
 
   readonly property bool renaming: renameInput.activeFocus
-  readonly property color fg: Commons.Color.foreground
+  readonly property color fg: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
   readonly property string activeBoardId: popover.service ? popover.service.activeBoardId : "default"
   readonly property string activeBoardName: popover.service ? popover.service.activeBoardName : popover.tr("boards.defaultName", "Board 1")
   readonly property string readOnlyReason: popover.service
@@ -31,6 +28,34 @@ Item {
 
   function tr(key, fallback) {
     return popover.catalog ? popover.catalog.t(key) : fallback
+  }
+
+  function focusSelected() {
+    for (var i = 0; i < boardRows.count; i++) {
+      var row = boardRows.itemAt(i)
+      if (row && row.isActive) {
+        row.forceActiveFocus(Qt.TabFocusReason)
+        return
+      }
+    }
+    newBoard.forceActiveFocus(Qt.TabFocusReason)
+  }
+
+  function openBoard(boardId) {
+    if (popover.editMode) popover.commitRename()
+    if (popover.service) popover.service.switchBoard(boardId)
+  }
+
+  function itemCountLabel(count) {
+    var n = Number(count) || 0
+    var form = popover.catalog ? popover.catalog.tn("boards.items", n) : "%1"
+    return form.arg(Commons.I18n.formatNumber(n))
+  }
+
+  // Keeps a keyboard-focused row inside the scrolling list.
+  function reveal(row) {
+    if (row.y < boardList.contentY) boardList.contentY = row.y
+    else if (row.y + row.height > boardList.contentY + boardList.height) boardList.contentY = row.y + row.height - boardList.height
   }
 
   function startRename() {
@@ -82,15 +107,11 @@ Item {
     }
   }
 
-  Rectangle {
+  DockSurface {
     id: card
     width: popover.width
     implicitHeight: col.implicitHeight + Commons.Style.space(22)
     height: implicitHeight
-    radius: Commons.Style.space(14)
-    color: popover.surfaceBg
-    border.width: 1
-    border.color: Commons.Util.alpha(popover.fg, 0.22)
 
     MouseArea {
       anchors.fill: parent
@@ -154,6 +175,8 @@ Item {
             maximumLength: 40
             selectByMouse: true
             onAccepted: popover.commitRename()
+            Accessible.role: Accessible.EditableText
+            Accessible.name: popover.tr("boards.rename", "Rename board")
             Keys.onEscapePressed: function(event) {
               popover.editMode = false
               renameInput.focus = false
@@ -169,107 +192,26 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           spacing: Commons.Style.space(4)
 
-          Rectangle {
-            width: Commons.Style.space(28)
-            height: width
-            radius: width / 2
-            color: renMouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.12) : "transparent"
-
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u{F03EB}"
-              color: renMouse.containsMouse ? popover.fg : Commons.Util.alpha(popover.fg, 0.70)
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.icon
-            }
-
-            ToolTip {
-              visible: renMouse.containsMouse && !renMouse.pressed
-              text: popover.tr("boards.rename", "Rename board")
-              delay: 420
-              padding: 0
-              background: Ui.BorderSurface {
-                color: Commons.Color.tooltip.background
-                borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-                radius: Commons.Style.space(6)
-              }
-              contentItem: Text {
-                textFormat: Text.PlainText
-                text: popover.tr("boards.rename", "Rename board")
-                color: Commons.Color.tooltip.text
-                font.family: Commons.Style.font.family
-                font.pixelSize: Commons.Style.font.caption
-                leftPadding: Commons.Style.space(8)
-                rightPadding: Commons.Style.space(8)
-                topPadding: Commons.Style.space(5)
-                bottomPadding: Commons.Style.space(5)
-              }
-            }
-
-            MouseArea {
-              id: renMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (popover.editMode) popover.commitRename()
-                else popover.startRename()
-              }
+          DockButton {
+            size: Commons.Style.space(30)
+            glyph: "\u{F03EB}"
+            glyphSize: Commons.Style.font.icon
+            tip: popover.tr("boards.rename", "Rename board")
+            onTriggered: {
+              if (popover.editMode) popover.commitRename()
+              else popover.startRename()
             }
           }
 
-          Rectangle {
-            width: Commons.Style.space(28)
-            height: width
-            radius: width / 2
-            color: popover.saveFlash
-              ? Commons.Util.alpha(popover.accent, 0.22)
-              : (saveMouse.containsMouse ? Commons.Util.alpha(popover.accent, 0.14) : Commons.Util.alpha(popover.fg, 0.06))
-
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: popover.saveFlash ? "\u{F012C}" : "\u{F0818}"
-              color: popover.saveFlash ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.icon
-            }
-
-            ToolTip {
-              visible: saveMouse.containsMouse && !saveMouse.pressed
-              text: popover.saveFlash
-                ? popover.tr("boards.saved", "Saved")
-                : popover.tr("boards.saveNow", "Save now (Ctrl+S)")
-              delay: 350
-              padding: 0
-              background: Ui.BorderSurface {
-                color: Commons.Color.tooltip.background
-                borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-                radius: Commons.Style.space(6)
-              }
-              contentItem: Text {
-                textFormat: Text.PlainText
-                text: popover.saveFlash
-                  ? popover.tr("boards.saved", "Saved")
-                  : popover.tr("boards.saveNow", "Save now (Ctrl+S)")
-                color: Commons.Color.tooltip.text
-                font.family: Commons.Style.font.family
-                font.pixelSize: Commons.Style.font.caption
-                leftPadding: Commons.Style.space(8)
-                rightPadding: Commons.Style.space(8)
-                topPadding: Commons.Style.space(5)
-                bottomPadding: Commons.Style.space(5)
-              }
-            }
-
-            MouseArea {
-              id: saveMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: if (popover.service) popover.service.saveBoardNow()
-            }
+          DockButton {
+            size: Commons.Style.space(30)
+            glyph: popover.saveFlash ? "\u{F012C}" : "\u{F0818}"
+            glyphSize: Commons.Style.font.icon
+            toggled: popover.saveFlash
+            tip: popover.saveFlash
+              ? popover.tr("boards.saved", "Saved")
+              : popover.tr("boards.saveNow", "Save now (Ctrl+S)")
+            onTriggered: if (popover.service) popover.service.saveBoardNow()
           }
         }
       }
@@ -307,8 +249,9 @@ Item {
 
       // Saved boards list
       Flickable {
+        id: boardList
         width: parent.width
-        height: Math.min(Commons.Style.space(168), boardsCol.implicitHeight)
+        height: Math.min(Commons.Style.space(184), boardsCol.implicitHeight)
         contentHeight: boardsCol.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -316,108 +259,117 @@ Item {
         Column {
           id: boardsCol
           width: parent.width
-          spacing: Commons.Style.space(3)
+          spacing: Commons.Style.space(2)
 
           Repeater {
+            id: boardRows
             model: popover.boardsList
 
             Rectangle {
               id: boardRow
               required property var modelData
+              required property int index
               width: boardsCol.width
-              height: Commons.Style.space(32)
-              radius: Commons.Style.space(8)
+              height: Commons.Style.space(36)
+              radius: Commons.Style.cornerRadius
               readonly property bool isActive: modelData.id === popover.activeBoardId
+              readonly property string label: String(modelData.name || modelData.id)
+              readonly property bool engaged: rowMouse.containsMouse || activeFocus || deleteButton.hot || deleteButton.activeFocus
               color: isActive
-                ? Commons.Util.alpha(popover.accent, 0.16)
-                : (rowMouse.containsMouse || delMouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.08) : "transparent")
+                ? Commons.Util.alpha(popover.accent, 0.18)
+                : (engaged ? Commons.Util.alpha(popover.fg, 0.1) : "transparent")
 
-              Row {
+              activeFocusOnTab: true
+              onActiveFocusChanged: if (activeFocus) popover.reveal(boardRow)
+
+              Accessible.role: Accessible.ListItem
+              Accessible.name: label + ", " + popover.itemCountLabel(modelData.itemCount)
+              Accessible.selected: isActive
+              Accessible.onPressAction: popover.openBoard(modelData.id)
+
+              Keys.onReturnPressed: popover.openBoard(modelData.id)
+              Keys.onEnterPressed: popover.openBoard(modelData.id)
+              Keys.onSpacePressed: popover.openBoard(modelData.id)
+              Keys.onUpPressed: {
+                var above = boardRows.itemAt(index - 1)
+                if (above) above.forceActiveFocus(Qt.TabFocusReason)
+              }
+              Keys.onDownPressed: {
+                var below = boardRows.itemAt(index + 1)
+                if (below) below.forceActiveFocus(Qt.TabFocusReason)
+              }
+
+              // Marks the open board.
+              Rectangle {
+                visible: boardRow.isActive
                 anchors.left: parent.left
-                anchors.leftMargin: Commons.Style.space(8)
-                anchors.right: rowRight.left
-                anchors.rightMargin: Commons.Style.space(6)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Commons.Style.space(7)
+                width: Math.max(2, Commons.Style.space(3))
+                height: parent.height - Commons.Style.space(12)
+                color: popover.accent
+              }
 
-                Rectangle {
-                  width: Commons.Style.space(7)
-                  height: width
-                  radius: width / 2
-                  anchors.verticalCenter: parent.verticalCenter
-                  color: boardRow.isActive ? popover.accent : Commons.Util.alpha(popover.fg, 0.25)
-                }
-
-                Text {
-                  width: Math.max(40, parent.width - Commons.Style.space(14))
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  elide: Text.ElideRight
-                  text: String(boardRow.modelData.name || boardRow.modelData.id)
-                  color: boardRow.isActive ? popover.accent : popover.fg
-                  font.family: Commons.Style.font.family
-                  font.pixelSize: Commons.Style.font.body
-                  font.bold: boardRow.isActive
-                }
+              Rectangle {
+                anchors.fill: parent
+                visible: boardRow.activeFocus
+                color: "transparent"
+                radius: boardRow.radius
+                border.width: Math.max(2, Commons.Style.space(2))
+                border.color: popover.accent
               }
 
               MouseArea {
                 id: rowMouse
-                anchors.left: parent.left
-                anchors.right: rowRight.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
+                anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  if (popover.editMode) popover.commitRename()
-                  if (popover.service) popover.service.switchBoard(boardRow.modelData.id)
-                }
+                onClicked: popover.openBoard(boardRow.modelData.id)
               }
 
-              Row {
-                id: rowRight
-                anchors.right: parent.right
+              Column {
+                anchors.left: parent.left
+                anchors.leftMargin: Commons.Style.space(10)
+                anchors.right: deleteButton.left
                 anchors.rightMargin: Commons.Style.space(6)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Commons.Style.space(4)
 
                 Text {
-                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width
                   textFormat: Text.PlainText
-                  text: Commons.I18n.formatNumber(Number(boardRow.modelData.itemCount) || 0)
-                  color: Commons.Util.alpha(popover.fg, 0.48)
+                  elide: Text.ElideRight
+                  text: boardRow.label
+                  color: popover.fg
+                  font.family: Commons.Style.font.family
+                  font.pixelSize: Commons.Style.font.body
+                  font.bold: boardRow.isActive
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: popover.itemCountLabel(boardRow.modelData.itemCount)
+                  color: Commons.Util.mix(popover.fg, Commons.Color.popups.background, 0.2)
                   font.family: Commons.Style.font.family
                   font.pixelSize: Commons.Style.font.caption
                 }
+              }
 
-                Rectangle {
-                  visible: popover.boardsList.length > 1
-                  width: Commons.Style.space(22)
-                  height: width
-                  radius: width / 2
-                  opacity: (rowMouse.containsMouse || delMouse.containsMouse) ? 1.0 : 0.0
-                  color: delMouse.containsMouse ? Commons.Util.alpha(popover.urgent, 0.18) : "transparent"
-
-                  Text {
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: "\u{F0A7A}"
-                    color: delMouse.containsMouse ? popover.urgent : Commons.Util.alpha(popover.fg, 0.65)
-                    font.family: Commons.Style.font.family
-                    font.pixelSize: Commons.Style.font.caption
-                  }
-
-                  MouseArea {
-                    id: delMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                      if (popover.editMode) popover.commitRename()
-                      if (popover.service) popover.service.deleteBoard(boardRow.modelData.id)
-                    }
-                  }
+              // Shown for the row under the pointer or keyboard; always reachable with Tab.
+              DockButton {
+                id: deleteButton
+                anchors.right: parent.right
+                anchors.rightMargin: Commons.Style.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+                visible: popover.boardsList.length > 1
+                opacity: boardRow.engaged ? 1 : 0
+                size: Commons.Style.space(28)
+                glyph: "\u{F0A7A}"
+                glyphSize: Commons.Style.font.icon
+                danger: true
+                tip: popover.tr("boards.delete", "Delete board")
+                onActiveFocusChanged: if (activeFocus) popover.reveal(boardRow)
+                onTriggered: {
+                  if (popover.editMode) popover.commitRename()
+                  if (popover.service) popover.service.deleteBoard(boardRow.modelData.id)
                 }
               }
             }
@@ -425,53 +377,28 @@ Item {
         }
       }
 
-      // + New board button
-      Rectangle {
+      ActionButton {
+        id: newBoard
         width: parent.width
-        height: Commons.Style.space(30)
-        radius: Commons.Style.space(8)
-        color: newMouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.12) : Commons.Util.alpha(popover.fg, 0.06)
-
-        Row {
-          anchors.centerIn: parent
-          spacing: Commons.Style.space(6)
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "\u{F0415}"
-            color: popover.fg
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.icon
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: popover.tr("boards.new", "New board")
-            color: popover.fg
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            font.bold: true
-          }
-        }
-
-        MouseArea {
-          id: newMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: {
-            if (popover.editMode) popover.commitRename()
-            if (popover.service) popover.service.createBoard("")
-          }
+        iconText: "\u{F0415}"
+        text: popover.tr("boards.new", "New board")
+        onClicked: {
+          if (popover.editMode) popover.commitRename()
+          if (popover.service) popover.service.createBoard("")
         }
       }
 
       Rectangle {
         width: parent.width
         height: 1
-        color: Commons.Util.alpha(popover.fg, 0.12)
+        color: Commons.Util.alpha(popover.fg, 0.16)
+      }
+
+      PopoverHeading {
+        width: parent.width
+        section: true
+        title: popover.tr("boards.export", "Export")
+        value: "~/Pictures/Teach"
       }
 
       // Export row: Lossless SVG & 2x PNG
@@ -480,133 +407,25 @@ Item {
         spacing: Commons.Style.space(6)
         readonly property real halfW: Math.floor((width - spacing) / 2)
 
-        Rectangle {
+        ActionButton {
           width: parent.halfW
-          height: Commons.Style.space(30)
-          radius: Commons.Style.space(8)
-          color: svgMouse.containsMouse ? Commons.Util.alpha(popover.accent, 0.18) : Commons.Util.alpha(popover.fg, 0.06)
-
-          Row {
-            anchors.centerIn: parent
-            spacing: Commons.Style.space(5)
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "\u{F0721}"
-              color: svgMouse.containsMouse ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.icon
-            }
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: popover.tr("boards.exportSvg", "SVG")
-              color: svgMouse.containsMouse ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.caption
-              font.bold: true
-            }
-          }
-
-          ToolTip {
-            visible: svgMouse.containsMouse && !svgMouse.pressed
-            text: popover.tr("boards.exportSvgTip", "Export lossless vector SVG to ~/Pictures/Teach")
-            delay: 420
-            padding: 0
-            background: Ui.BorderSurface {
-              color: Commons.Color.tooltip.background
-              borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-              radius: Commons.Style.space(6)
-            }
-            contentItem: Text {
-              textFormat: Text.PlainText
-              text: popover.tr("boards.exportSvgTip", "Export lossless vector SVG to ~/Pictures/Teach")
-              color: Commons.Color.tooltip.text
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.caption
-              leftPadding: Commons.Style.space(8)
-              rightPadding: Commons.Style.space(8)
-              topPadding: Commons.Style.space(5)
-              bottomPadding: Commons.Style.space(5)
-            }
-          }
-
-          MouseArea {
-            id: svgMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              if (popover.service) popover.service.exportBoardSvg()
-              popover.closeRequested()
-            }
+          iconText: "\u{F0721}"
+          text: popover.tr("boards.exportSvg", "SVG")
+          tooltipText: popover.tr("boards.exportSvgTip", "Export lossless vector SVG to ~/Pictures/Teach")
+          onClicked: {
+            if (popover.service) popover.service.exportBoardSvg()
+            popover.closeRequested()
           }
         }
 
-        Rectangle {
+        ActionButton {
           width: parent.halfW
-          height: Commons.Style.space(30)
-          radius: Commons.Style.space(8)
-          color: pngMouse.containsMouse ? Commons.Util.alpha(popover.accent, 0.18) : Commons.Util.alpha(popover.fg, 0.06)
-
-          Row {
-            anchors.centerIn: parent
-            spacing: Commons.Style.space(5)
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "\u{F021F}"
-              color: pngMouse.containsMouse ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.icon
-            }
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: popover.tr("boards.exportPng", "PNG 2×")
-              color: pngMouse.containsMouse ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.caption
-              font.bold: true
-            }
-          }
-
-          ToolTip {
-            visible: pngMouse.containsMouse && !pngMouse.pressed
-            text: popover.tr("boards.exportPngTip", "Export crisp 2× PNG to ~/Pictures/Teach")
-            delay: 420
-            padding: 0
-            background: Ui.BorderSurface {
-              color: Commons.Color.tooltip.background
-              borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-              radius: Commons.Style.space(6)
-            }
-            contentItem: Text {
-              textFormat: Text.PlainText
-              text: popover.tr("boards.exportPngTip", "Export crisp 2× PNG to ~/Pictures/Teach")
-              color: Commons.Color.tooltip.text
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.caption
-              leftPadding: Commons.Style.space(8)
-              rightPadding: Commons.Style.space(8)
-              topPadding: Commons.Style.space(5)
-              bottomPadding: Commons.Style.space(5)
-            }
-          }
-
-          MouseArea {
-            id: pngMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              if (popover.service) popover.service.exportBoardPng()
-              popover.closeRequested()
-            }
+          iconText: "\u{F021F}"
+          text: popover.tr("boards.exportPng", "PNG 2×")
+          tooltipText: popover.tr("boards.exportPngTip", "Export crisp 2× PNG to ~/Pictures/Teach")
+          onClicked: {
+            if (popover.service) popover.service.exportBoardPng()
+            popover.closeRequested()
           }
         }
       }

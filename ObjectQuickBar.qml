@@ -1,8 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import qs.Commons as Commons
-import qs.Ui as Ui
 
 Item {
   id: quickBar
@@ -20,11 +18,8 @@ Item {
   signal requestColorPicker()
   signal requestEditText()
 
-  readonly property color fg: Commons.Color.foreground
-  readonly property color accent: Commons.Color.accent
-  readonly property color urgent: Commons.Color.urgent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.76)
-  readonly property int btnSize: Commons.Style.space(28)
+  readonly property color fg: Commons.Color.popups.text
+  readonly property int btnSize: Commons.Style.space(30)
 
   readonly property string fillGlyph: {
     if (quickBar.activeFillMode === "outline") return "\u{F0763}"
@@ -36,68 +31,16 @@ Item {
     return quickBar.catalog ? quickBar.catalog.t(key) : fallback
   }
 
-  component QBtn: Rectangle {
-    id: btn
-    property string glyph: ""
-    property string tip: ""
-    property bool danger: false
-    signal triggered()
-
-    width: quickBar.btnSize
-    height: quickBar.btnSize
-    radius: width / 2
-    color: btnMouse.pressed
-      ? Commons.Util.alpha(btn.danger ? quickBar.urgent : quickBar.fg, 0.22)
-      : (btnMouse.containsMouse ? Commons.Util.alpha(btn.danger ? quickBar.urgent : quickBar.fg, 0.12) : "transparent")
-
-    Behavior on color { ColorAnimation { duration: Commons.Style.duration(110) } }
-
-    Text {
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: btn.glyph
-      color: btn.danger && btnMouse.containsMouse ? quickBar.urgent : quickBar.fg
-      font.family: Commons.Style.font.family
-      font.pixelSize: Commons.Style.font.icon
-    }
-
-    ToolTip {
-      visible: btn.tip !== "" && btnMouse.containsMouse && !btnMouse.pressed
-      text: btn.tip
-      delay: 420
-      padding: 0
-      background: Ui.BorderSurface {
-        color: Commons.Color.tooltip.background
-        borderSpec: Commons.Border.flat(Commons.Util.alpha(quickBar.fg, 0.22), 1)
-        radius: Commons.Style.space(6)
-      }
-      contentItem: Text {
-        textFormat: Text.PlainText
-        text: btn.tip
-        color: Commons.Color.tooltip.text
-        font.family: Commons.Style.font.family
-        font.pixelSize: Commons.Style.font.caption
-        leftPadding: Commons.Style.space(8)
-        rightPadding: Commons.Style.space(8)
-        topPadding: Commons.Style.space(5)
-        bottomPadding: Commons.Style.space(5)
-      }
-    }
-
-    MouseArea {
-      id: btnMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: btn.triggered()
-    }
+  component QBtn: DockButton {
+    size: quickBar.btnSize
+    glyphSize: Commons.Style.font.icon
   }
 
   component QSep: Rectangle {
     width: 1
     height: Commons.Style.space(14)
     anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-    color: Commons.Util.alpha(quickBar.fg, 0.14)
+    color: Commons.Util.alpha(quickBar.fg, 0.24)
   }
 
   implicitWidth: bar.implicitWidth
@@ -123,16 +66,13 @@ Item {
     }
   }
 
-  Rectangle {
+  DockSurface {
     id: bar
+    quiet: true
     implicitWidth: row.implicitWidth + Commons.Style.space(10)
-    implicitHeight: quickBar.btnSize + Commons.Style.space(8)
+    implicitHeight: quickBar.btnSize + Commons.Style.space(10)
     width: implicitWidth
     height: implicitHeight
-    radius: height / 2
-    color: quickBar.surfaceBg
-    border.width: 1
-    border.color: Commons.Util.alpha(quickBar.fg, 0.22)
 
     MouseArea {
       anchors.fill: parent
@@ -146,52 +86,19 @@ Item {
       spacing: Commons.Style.space(2)
 
       // Color dot
-      Rectangle {
+      QBtn {
         visible: quickBar.hasNonImage
-        width: quickBar.btnSize
-        height: quickBar.btnSize
-        radius: width / 2
-        color: dotMouse.containsMouse ? Commons.Util.alpha(quickBar.fg, 0.12) : "transparent"
+        tip: quickBar.tr("quick.color", "Color (P)")
+        onTriggered: quickBar.requestColorPicker()
 
         Rectangle {
           anchors.centerIn: parent
-          width: Commons.Style.space(14)
+          width: Commons.Style.space(16)
           height: width
           radius: width / 2
           color: quickBar.activeColorHex
           border.width: 1
-          border.color: Commons.Util.alpha(quickBar.fg, 0.45)
-        }
-
-        ToolTip {
-          visible: dotMouse.containsMouse && !dotMouse.pressed
-          text: quickBar.tr("quick.color", "Color (P)")
-          delay: 420
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(quickBar.fg, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: quickBar.tr("quick.color", "Color (P)")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-
-        MouseArea {
-          id: dotMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: quickBar.requestColorPicker()
+          border.color: Commons.Util.alpha(quickBar.fg, 0.6)
         }
       }
 

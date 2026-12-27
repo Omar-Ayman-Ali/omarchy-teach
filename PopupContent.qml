@@ -1,10 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
 import "TeachModel.js" as Model
 
-Ui.PopupCard {
+Ui.KeyboardPanel {
   id: popup
 
   required property var widget
@@ -20,180 +21,173 @@ Ui.PopupCard {
   readonly property real maxZoomFactor: popup.service ? popup.service.effectiveMaxZoom : Model.MAX_ZOOM
   readonly property bool isZoomed: !!popup.service && popup.service.isZoomed
   readonly property int strokeCount: popup.service ? popup.service.strokeCount : 0
-  readonly property color fg: Commons.Color.popups.text
-  readonly property color accent: Commons.Color.accent
 
   readonly property string zoomLabel: {
     var decimals = Math.abs(popup.zoomFactor - Math.round(popup.zoomFactor)) < 0.01 ? 1 : 2
     return Commons.I18n.formatNumber(popup.zoomFactor, decimals) + "×"
   }
 
+  readonly property string statusLabel: {
+    if (!popup.overlayOpen) return popup.catalog.t("popup.off")
+    var tool = popup.widget.toolDisplayName(popup.activeTool)
+    return popup.catalog.t(popup.whiteboardActive ? "popup.board" : "popup.screen").arg(tool)
+  }
+
+  function drawWith(tool) {
+    popup.widget.close()
+    if (popup.service) popup.service.openOverlay(tool, false)
+  }
+
+  function inUse(tool) {
+    return popup.overlayOpen && !popup.whiteboardActive && popup.activeTool === tool
+  }
+
   anchorItem: popup.widget
   bar: popup.widget.bar
   owner: popup.widget
   open: popup.widget.popupOpen
-  contentWidth: popup.fittedContentWidth(Commons.Style.space(236))
+  focusTarget: keys
+  contentWidth: popup.fittedContentWidth(Style.space(300))
   contentHeight: popup.fittedContentHeight(contentColumn.implicitHeight)
 
-  Column {
-    id: contentColumn
-    width: parent.width
-    spacing: Commons.Style.space(10)
+  Item {
+    id: keys
+    anchors.fill: parent
 
-    // Minimal header with live status dot
-    Item {
-      width: parent.width
-      implicitHeight: headerTitle.implicitHeight
-
-      Row {
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Commons.Style.space(6)
-
-        Rectangle {
-          width: Commons.Style.space(7)
-          height: width
-          radius: width / 2
-          anchors.verticalCenter: parent.verticalCenter
-          color: popup.overlayOpen ? popup.accent : Commons.Util.alpha(popup.fg, 0.30)
-        }
-
-        Text {
-          id: headerTitle
-          textFormat: Text.PlainText
-          text: popup.catalog.t("popup.title")
-          color: popup.fg
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.subtitle
-          font.bold: true
-        }
-      }
-
-      Ui.Button {
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        visible: popup.overlayOpen
-        iconText: "\u{F0156}"
-        horizontalPadding: Commons.Style.space(6)
-        verticalPadding: Commons.Style.space(3)
-        tooltipText: popup.catalog.t("popup.close")
-        onClicked: {
-          popup.widget.close()
-          if (popup.service) popup.service.closeOverlay()
-        }
-      }
+    function step(forward) {
+      var next = (keys.Window.activeFocusItem || keys).nextItemInFocusChain(forward)
+      if (next) next.forceActiveFocus()
     }
 
-    // 5 clean icon buttons (Pen, Highlighter, Laser, Whiteboard, Spotlight)
-    Row {
+    Keys.onEscapePressed: popup.widget.close()
+    Keys.onTabPressed: step(true)
+    Keys.onBacktabPressed: step(false)
+    Keys.onDownPressed: step(true)
+    Keys.onUpPressed: step(false)
+    Keys.onRightPressed: step(true)
+    Keys.onLeftPressed: step(false)
+
+    Column {
+      id: contentColumn
       width: parent.width
-      spacing: Commons.Style.space(6)
-      readonly property real cellWidth: Math.floor((width - spacing * 4) / 5)
+      spacing: Style.space(10)
 
-      Ui.Button {
-        width: parent.cellWidth
-        iconText: "\u{F03EB}"
-        iconSize: Commons.Style.font.iconLarge
-        tooltipText: popup.catalog.t("tool.pen")
-        selected: popup.overlayOpen && !popup.whiteboardActive && popup.activeTool === "pen"
-        onClicked: {
-          popup.widget.close()
-          if (popup.service) popup.service.openOverlay("pen", false)
+      PanelHeader {
+        width: parent.width
+        glyph: popup.widget.barGlyph
+        glyphColor: popup.overlayOpen ? Commons.Color.accent : Commons.Color.popups.text
+        title: popup.catalog.t("popup.title")
+        subtitle: popup.statusLabel
+
+        ActionButton {
+          visible: popup.overlayOpen
+          iconText: "\u{F0156}"
+          horizontalPadding: Style.space(6)
+          verticalPadding: Style.space(4)
+          tooltipText: popup.catalog.t("popup.closeOverlay")
+          onClicked: {
+            popup.widget.close()
+            if (popup.service) popup.service.closeOverlay()
+          }
         }
       }
 
-      Ui.Button {
-        width: parent.cellWidth
-        iconText: "\u{F0652}"
-        iconSize: Commons.Style.font.iconLarge
-        tooltipText: popup.catalog.t("tool.highlighter")
-        selected: popup.overlayOpen && !popup.whiteboardActive && popup.activeTool === "highlighter"
-        onClicked: {
-          popup.widget.close()
-          if (popup.service) popup.service.openOverlay("highlighter", false)
+      // Each of these opens the overlay; the filled one is what is in use.
+      Grid {
+        width: parent.width
+        columns: 2
+        rowSpacing: Style.space(6)
+        columnSpacing: Style.space(6)
+        readonly property real cell: Math.floor((width - columnSpacing) / 2)
+
+        ActionButton {
+          width: parent.cell
+          iconText: "\u{F03EB}"
+          text: popup.catalog.t("tool.pen")
+          primary: popup.inUse("pen")
+          onClicked: popup.drawWith("pen")
+        }
+
+        ActionButton {
+          width: parent.cell
+          iconText: "\u{F0652}"
+          text: popup.catalog.t("tool.highlighter")
+          primary: popup.inUse("highlighter")
+          onClicked: popup.drawWith("highlighter")
+        }
+
+        ActionButton {
+          width: parent.cell
+          iconText: "\u{F1484}"
+          text: popup.catalog.t("tool.laser")
+          primary: popup.inUse("laser")
+          onClicked: popup.drawWith("laser")
+        }
+
+        ActionButton {
+          width: parent.cell
+          iconText: "\u{F0244}"
+          text: popup.catalog.t("popup.spotlight")
+          primary: popup.overlayOpen && popup.spotlightLocked
+          onClicked: {
+            popup.widget.close()
+            if (popup.service) popup.service.toggleSpotlight()
+          }
         }
       }
 
-      Ui.Button {
-        width: parent.cellWidth
-        iconText: "\u{F1484}"
-        iconSize: Commons.Style.font.iconLarge
-        tooltipText: popup.catalog.t("tool.laser")
-        selected: popup.overlayOpen && !popup.whiteboardActive && popup.activeTool === "laser"
-        onClicked: {
-          popup.widget.close()
-          if (popup.service) popup.service.openOverlay("laser", false)
-        }
-      }
-
-      Ui.Button {
-        width: parent.cellWidth
+      ActionButton {
+        width: parent.width
         iconText: "\u{F0428}"
-        iconSize: Commons.Style.font.iconLarge
-        tooltipText: popup.catalog.t("popup.whiteboard")
-        selected: popup.overlayOpen && popup.whiteboardActive
+        text: popup.catalog.t("popup.whiteboard")
+        primary: popup.overlayOpen && popup.whiteboardActive
         onClicked: {
           popup.widget.close()
           if (popup.service) popup.service.openOverlay("pen", true)
         }
       }
 
-      Ui.Button {
-        width: parent.cellWidth
-        iconText: "\u{F04AD}"
-        iconSize: Commons.Style.font.iconLarge
-        tooltipText: popup.catalog.t("popup.spotlight")
-        selected: popup.overlayOpen && popup.spotlightLocked
-        onClicked: {
-          popup.widget.close()
-          if (popup.service) popup.service.toggleSpotlight()
+      Ui.PanelSeparator {
+        foreground: Commons.Color.popups.text
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.space(6)
+
+        ActionButton {
+          width: Style.space(44)
+          iconText: "\u{F06EC}"
+          tooltipText: popup.catalog.t("popup.zoomOut")
+          enabled: popup.zoomFactor > popup.minZoomFactor + 0.01
+          onClicked: if (popup.service) popup.service.zoomOut()
+        }
+
+        ActionButton {
+          width: parent.width - Style.space(44) * 2 - parent.spacing * 2
+          text: popup.catalog.t("popup.zoom").arg(popup.zoomLabel)
+          selected: popup.isZoomed
+          tooltipText: popup.catalog.t("action.zoomReset")
+          onClicked: if (popup.service) popup.service.zoomReset()
+        }
+
+        ActionButton {
+          width: Style.space(44)
+          iconText: "\u{F06ED}"
+          tooltipText: popup.catalog.t("popup.zoomIn")
+          enabled: popup.zoomFactor < popup.maxZoomFactor - 0.01
+          onClicked: if (popup.service) popup.service.zoomIn()
         }
       }
-    }
 
-    Ui.PanelSeparator {
-      foreground: popup.fg
-    }
-
-    // Compact icon zoom bar
-    Row {
-      width: parent.width
-      spacing: Commons.Style.space(6)
-
-      Ui.Button {
-        width: Commons.Style.space(38)
-        iconText: "\u{F06EC}"
-        tooltipText: popup.catalog.t("popup.zoomOut")
-        enabled: popup.zoomFactor > popup.minZoomFactor + 0.01
-        opacity: enabled ? 1.0 : 0.35
-        onClicked: if (popup.service) popup.service.zoomOut()
+      // Clear button shown only when strokes exist
+      ActionButton {
+        visible: popup.strokeCount > 0
+        width: parent.width
+        iconText: "\u{F0A7A}"
+        text: popup.catalog.t("popup.clear")
+        onClicked: if (popup.service) popup.service.clearActive()
       }
-
-      Ui.Button {
-        width: parent.width - Commons.Style.space(38) * 2 - parent.spacing * 2
-        text: popup.zoomLabel
-        selected: popup.isZoomed
-        tooltipText: popup.catalog.t("action.zoomReset")
-        onClicked: if (popup.service) popup.service.zoomReset()
-      }
-
-      Ui.Button {
-        width: Commons.Style.space(38)
-        iconText: "\u{F06ED}"
-        tooltipText: popup.catalog.t("popup.zoomIn")
-        enabled: popup.zoomFactor < popup.maxZoomFactor - 0.01
-        opacity: enabled ? 1.0 : 0.35
-        onClicked: if (popup.service) popup.service.zoomIn()
-      }
-    }
-
-    // Clear button shown only when strokes exist
-    Ui.Button {
-      visible: popup.strokeCount > 0
-      width: parent.width
-      iconText: "\u{F0A7A}"
-      text: popup.catalog.t("popup.clear")
-      onClicked: if (popup.service) popup.service.clearActive()
     }
   }
 }

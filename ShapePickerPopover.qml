@@ -1,8 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import qs.Commons as Commons
-import qs.Ui as Ui
 
 Item {
   id: popover
@@ -13,55 +11,58 @@ Item {
 
   signal closeRequested()
 
-  readonly property color fg: Commons.Color.foreground
+  readonly property color fg: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
-  readonly property color surfaceBg: Commons.Util.alpha(Commons.Color.background, 0.84)
+  readonly property color fillInk: Commons.Util.luminance(accent) > 0.179 ? "#000000" : "#ffffff"
+
+  // Named at the top of the card: what the pointer or focus is on, else the current shape.
+  property string pointedShape: ""
   readonly property string activeShape: popover.service ? popover.service.activeShape : "arrow"
   readonly property string activeShapeFill: popover.service ? popover.service.activeShapeFill : "tint"
 
   readonly property var basicShapesModel: [
-    { id: "rect", glyph: "\u{F0763}", fallback: "Rectangle" },
-    { id: "roundRect", glyph: "\u{F0B5A}", fallback: "Rounded rectangle" },
-    { id: "pill", glyph: "\u{F0402}", fallback: "Pill / Stadium" },
-    { id: "ellipse", glyph: "\u{F0766}", fallback: "Ellipse" },
-    { id: "diamond", glyph: "\u{F070C}", fallback: "Diamond" },
-    { id: "triangle", glyph: "\u{F0537}", fallback: "Triangle" },
-    { id: "parallelogram", glyph: "\u{F08B6}", fallback: "Parallelogram" },
-    { id: "trapezoid", glyph: "\u{F0234}", fallback: "Trapezoid" },
-    { id: "hexagon", glyph: "\u{F02D9}", fallback: "Hexagon" },
-    { id: "star", glyph: "\u{F04D2}", fallback: "Star" },
-    { id: "blockArrow", glyph: "\u{F0055}", fallback: "Block arrow" },
-    { id: "chevron", glyph: "\u{F0734}", fallback: "Chevron" }
+    { id: "rect", fallback: "Rectangle" },
+    { id: "roundRect", fallback: "Rounded rectangle" },
+    { id: "pill", fallback: "Pill / Stadium" },
+    { id: "ellipse", fallback: "Ellipse" },
+    { id: "diamond", fallback: "Diamond" },
+    { id: "triangle", fallback: "Triangle" },
+    { id: "parallelogram", fallback: "Parallelogram" },
+    { id: "trapezoid", fallback: "Trapezoid" },
+    { id: "hexagon", fallback: "Hexagon" },
+    { id: "star", fallback: "Star" },
+    { id: "blockArrow", fallback: "Block arrow" },
+    { id: "chevron", fallback: "Chevron" }
   ]
 
   readonly property var diagramShapesModel: [
-    { id: "frame", glyph: "\u{F01A0}", fallback: "Frame" },
-    { id: "callout", glyph: "\u{F0365}", fallback: "Callout" },
-    { id: "cloud", glyph: "\u{F0163}", fallback: "Cloud" },
-    { id: "cylinder", glyph: "\u{F085A}", fallback: "Database" },
-    { id: "document", glyph: "\u{F0224}", fallback: "Document" },
-    { id: "actor", glyph: "\u{F0013}", fallback: "Person / Actor" },
-    { id: "server", glyph: "\u{F048B}", fallback: "Server" },
-    { id: "window", glyph: "\u{F08C6}", fallback: "App window" },
-    { id: "cube", glyph: "\u{F01A7}", fallback: "3D Cube" },
-    { id: "table", glyph: "\u{F04F1}", fallback: "Table grid" },
-    { id: "axes", glyph: "\u{F0D25}", fallback: "XY Axes" },
-    { id: "brace", glyph: "\u{F0169}", fallback: "Curly brace" }
+    { id: "frame", fallback: "Frame" },
+    { id: "callout", fallback: "Callout" },
+    { id: "cloud", fallback: "Cloud" },
+    { id: "cylinder", fallback: "Database" },
+    { id: "document", fallback: "Document" },
+    { id: "actor", fallback: "Person / Actor" },
+    { id: "server", fallback: "Server" },
+    { id: "window", fallback: "App window" },
+    { id: "cube", fallback: "3D Cube" },
+    { id: "table", fallback: "Table grid" },
+    { id: "axes", fallback: "XY Axes" },
+    { id: "brace", fallback: "Curly brace" }
   ]
 
   readonly property var connectorsModel: [
-    { id: "arrow", glyph: "\u{F005C}", fallback: "Arrow" },
-    { id: "doubleArrow", glyph: "\u{F0E73}", fallback: "Double arrow" },
-    { id: "elbowArrow", glyph: "\u{F0E54}", fallback: "Elbow arrow" },
-    { id: "curvedArrow", glyph: "\u{F0558}", fallback: "Curved arrow" },
-    { id: "dashedArrow", glyph: "\u{F055A}", fallback: "Dashed arrow" },
-    { id: "line", glyph: "\u{F055B}", fallback: "Line" }
+    { id: "arrow", fallback: "Arrow" },
+    { id: "doubleArrow", fallback: "Double arrow" },
+    { id: "elbowArrow", fallback: "Elbow arrow" },
+    { id: "curvedArrow", fallback: "Curved arrow" },
+    { id: "dashedArrow", fallback: "Dashed arrow" },
+    { id: "line", fallback: "Line" }
   ]
 
   readonly property var fillModesModel: [
-    { id: "outline", glyph: "\u{F0763}", fallback: "Outline" },
-    { id: "tint", glyph: "\u{F0835}", fallback: "Tinted fill" },
-    { id: "solid", glyph: "\u{F0764}", fallback: "Solid fill" }
+    { id: "outline", short: "Outline", fallback: "Outline" },
+    { id: "tint", short: "Tint", fallback: "Tinted fill" },
+    { id: "solid", short: "Solid", fallback: "Solid fill" }
   ]
 
   function tr(key, fallback) {
@@ -90,55 +91,97 @@ Item {
     }
   }
 
-  component MiniShapeBtn: Rectangle {
+  function shapeLabel(id) {
+    var lists = [popover.basicShapesModel, popover.diagramShapesModel, popover.connectorsModel]
+    for (var l = 0; l < lists.length; l++) {
+      for (var i = 0; i < lists[l].length; i++) {
+        if (lists[l][i].id === id) return popover.tr("shape." + id, lists[l][i].fallback)
+      }
+    }
+    return popover.tr("shape." + id, id)
+  }
+
+  function choose(id) {
+    if (popover.service) popover.service.setShape(id)
+    popover.closeRequested()
+  }
+
+  function focusSelected() {
+    var grids = [basicRepeater, diagramRepeater, connectorRepeater]
+    for (var g = 0; g < grids.length; g++) {
+      for (var i = 0; i < grids[g].count; i++) {
+        var item = grids[g].itemAt(i)
+        if (item && item.selected) {
+          item.forceActiveFocus(Qt.TabFocusReason)
+          return
+        }
+      }
+    }
+    var first = basicRepeater.itemAt(0)
+    if (first) first.forceActiveFocus(Qt.TabFocusReason)
+  }
+
+  onOpenChanged: if (!popover.open) popover.pointedShape = ""
+
+  // Each grid is one Tab stop; arrows move inside it.
+  component ShapeButton: Rectangle {
     id: sbtn
-    property string glyph: ""
-    property string tip: ""
-    property bool selected: false
-    property int sizePx: Commons.Style.space(32)
-    signal triggered()
+    required property var modelData
+    required property int index
+    property var group: null
+    property int columns: 6
 
-    width: sizePx
-    height: sizePx
-    radius: Commons.Style.space(8)
-    color: selected
-      ? Commons.Util.alpha(popover.accent, 0.20)
-      : (smouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.10) : "transparent")
-    border.width: selected ? 1 : 0
-    border.color: selected ? Commons.Util.alpha(popover.accent, 0.45) : "transparent"
-
-    Behavior on color { ColorAnimation { duration: Commons.Style.duration(110) } }
-
-    Text {
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: sbtn.glyph
-      color: sbtn.selected ? popover.accent : popover.fg
-      font.family: Commons.Style.font.family
-      font.pixelSize: Commons.Style.font.iconLarge
+    readonly property bool selected: popover.activeShape === modelData.id
+    readonly property bool holdsSelection: {
+      if (!group) return false
+      for (var i = 0; i < group.model.length; i++) {
+        if (group.model[i].id === popover.activeShape) return true
+      }
+      return false
     }
 
-    ToolTip {
-      visible: sbtn.tip !== "" && smouse.containsMouse && !smouse.pressed
-      text: sbtn.tip
-      delay: 420
-      padding: 0
-      background: Ui.BorderSurface {
-        color: Commons.Color.tooltip.background
-        borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-        radius: Commons.Style.space(6)
-      }
-      contentItem: Text {
-        textFormat: Text.PlainText
-        text: sbtn.tip
-        color: Commons.Color.tooltip.text
-        font.family: Commons.Style.font.family
-        font.pixelSize: Commons.Style.font.caption
-        leftPadding: Commons.Style.space(8)
-        rightPadding: Commons.Style.space(8)
-        topPadding: Commons.Style.space(5)
-        bottomPadding: Commons.Style.space(5)
-      }
+    function move(step) {
+      var item = group.itemAt(Math.max(0, Math.min(group.count - 1, index + step)))
+      if (item) item.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    width: Commons.Style.space(32)
+    height: width
+    radius: Commons.Style.cornerRadius
+    color: selected ? popover.accent
+      : (smouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.14) : "transparent")
+    Behavior on color { ColorAnimation { duration: Commons.Style.duration(110) } }
+
+    activeFocusOnTab: selected || (!holdsSelection && index === 0)
+    onActiveFocusChanged: if (activeFocus) popover.pointedShape = modelData.id
+
+    Accessible.role: Accessible.RadioButton
+    Accessible.name: popover.shapeLabel(modelData.id)
+    Accessible.checked: selected
+    Accessible.onPressAction: popover.choose(modelData.id)
+
+    Keys.onReturnPressed: popover.choose(modelData.id)
+    Keys.onEnterPressed: popover.choose(modelData.id)
+    Keys.onSpacePressed: popover.choose(modelData.id)
+    Keys.onLeftPressed: move(-1)
+    Keys.onRightPressed: move(1)
+    Keys.onUpPressed: move(-columns)
+    Keys.onDownPressed: move(columns)
+
+    ShapeIcon {
+      anchors.centerIn: parent
+      shape: sbtn.modelData.id
+      ink: sbtn.selected ? popover.fillInk : popover.fg
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: -Commons.Style.space(2)
+      visible: sbtn.activeFocus
+      color: "transparent"
+      radius: sbtn.radius > 0 ? sbtn.radius + Commons.Style.space(2) : 0
+      border.width: Math.max(2, Commons.Style.space(2))
+      border.color: sbtn.selected ? popover.fg : popover.accent
     }
 
     MouseArea {
@@ -146,19 +189,16 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: sbtn.triggered()
+      onContainsMouseChanged: popover.pointedShape = containsMouse ? sbtn.modelData.id : ""
+      onClicked: popover.choose(sbtn.modelData.id)
     }
   }
 
-  Rectangle {
+  DockSurface {
     id: card
     width: popover.width
-    implicitHeight: col.implicitHeight + Commons.Style.space(20)
+    implicitHeight: col.implicitHeight + Commons.Style.space(24)
     height: implicitHeight
-    radius: Commons.Style.space(14)
-    color: popover.surfaceBg
-    border.width: 1
-    border.color: Commons.Util.alpha(popover.fg, 0.22)
 
     MouseArea {
       anchors.fill: parent
@@ -168,12 +208,23 @@ Item {
 
     Column {
       id: col
-      width: parent.width - Commons.Style.space(20)
-      x: Commons.Style.space(10)
-      y: Commons.Style.space(10)
+      width: parent.width - Commons.Style.space(24)
+      x: Commons.Style.space(12)
+      y: Commons.Style.space(12)
       spacing: Commons.Style.space(8)
 
-      // Basic & Flowchart shapes (6x2 grid)
+      PopoverHeading {
+        width: parent.width
+        title: popover.tr("shapes.title", "Shape")
+        value: popover.shapeLabel(popover.pointedShape !== "" ? popover.pointedShape : popover.activeShape)
+      }
+
+      PopoverHeading {
+        width: parent.width
+        section: true
+        title: popover.tr("shapes.basic", "Basic")
+      }
+
       Grid {
         width: parent.width
         columns: 6
@@ -181,29 +232,18 @@ Item {
         columnSpacing: Math.max(2, Math.floor((width - Commons.Style.space(32) * 6) / 5))
 
         Repeater {
+          id: basicRepeater
           model: popover.basicShapesModel
-
-          MiniShapeBtn {
-            required property var modelData
-            sizePx: Commons.Style.space(32)
-            glyph: modelData.glyph
-            tip: popover.tr("shape." + modelData.id, modelData.fallback)
-            selected: popover.activeShape === modelData.id
-            onTriggered: {
-              if (popover.service) popover.service.setShape(modelData.id)
-              popover.closeRequested()
-            }
-          }
+          ShapeButton { group: basicRepeater }
         }
       }
 
-      Rectangle {
+      PopoverHeading {
         width: parent.width
-        height: 1
-        color: Commons.Util.alpha(popover.fg, 0.12)
+        section: true
+        title: popover.tr("shapes.diagrams", "Diagrams")
       }
 
-      // Diagrams, Architecture & Math shapes (6x2 grid)
       Grid {
         width: parent.width
         columns: 6
@@ -211,57 +251,35 @@ Item {
         columnSpacing: Math.max(2, Math.floor((width - Commons.Style.space(32) * 6) / 5))
 
         Repeater {
+          id: diagramRepeater
           model: popover.diagramShapesModel
-
-          MiniShapeBtn {
-            required property var modelData
-            sizePx: Commons.Style.space(32)
-            glyph: modelData.glyph
-            tip: popover.tr("shape." + modelData.id, modelData.fallback)
-            selected: popover.activeShape === modelData.id
-            onTriggered: {
-              if (popover.service) popover.service.setShape(modelData.id)
-              popover.closeRequested()
-            }
-          }
+          ShapeButton { group: diagramRepeater }
         }
       }
 
-      Rectangle {
+      PopoverHeading {
         width: parent.width
-        height: 1
-        color: Commons.Util.alpha(popover.fg, 0.12)
+        section: true
+        title: popover.tr("shapes.connectors", "Connectors")
       }
 
-      // 6 Connectors in a crisp row
       Row {
         width: parent.width
-        spacing: Math.max(1, Math.floor((width - Commons.Style.space(30) * 6) / 5))
+        spacing: Math.max(1, Math.floor((width - Commons.Style.space(32) * 6) / 5))
 
         Repeater {
+          id: connectorRepeater
           model: popover.connectorsModel
-
-          MiniShapeBtn {
-            required property var modelData
-            sizePx: Commons.Style.space(30)
-            glyph: modelData.glyph
-            tip: popover.tr("shape." + modelData.id, modelData.fallback)
-            selected: popover.activeShape === modelData.id
-            onTriggered: {
-              if (popover.service) popover.service.setShape(modelData.id)
-              popover.closeRequested()
-            }
-          }
+          ShapeButton { group: connectorRepeater }
         }
       }
 
-      Rectangle {
+      PopoverHeading {
         width: parent.width
-        height: 1
-        color: Commons.Util.alpha(popover.fg, 0.12)
+        section: true
+        title: popover.tr("shapes.fill", "Fill")
       }
 
-      // 3-way Fill mode toggle (Outline | Tint | Solid)
       Row {
         width: parent.width
         spacing: Commons.Style.space(4)
@@ -270,60 +288,14 @@ Item {
         Repeater {
           model: popover.fillModesModel
 
-          Rectangle {
-            id: fillBtn
+          ActionButton {
             required property var modelData
             width: parent.segW
-            height: Commons.Style.space(28)
-            radius: Commons.Style.space(7)
-            readonly property bool selected: popover.activeShapeFill === modelData.id
-            color: selected
-              ? Commons.Util.alpha(popover.accent, 0.18)
-              : (fmouse.containsMouse ? Commons.Util.alpha(popover.fg, 0.10) : Commons.Util.alpha(popover.fg, 0.05))
-            border.width: selected ? 1 : 0
-            border.color: selected ? Commons.Util.alpha(popover.accent, 0.45) : "transparent"
-
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: fillBtn.modelData.glyph
-              color: fillBtn.selected ? popover.accent : popover.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.icon
-            }
-
-            ToolTip {
-              visible: fmouse.containsMouse && !fmouse.pressed
-              text: popover.tr("fill." + fillBtn.modelData.id, fillBtn.modelData.fallback)
-              delay: 420
-              padding: 0
-              background: Ui.BorderSurface {
-                color: Commons.Color.tooltip.background
-                borderSpec: Commons.Border.flat(Commons.Util.alpha(popover.fg, 0.22), 1)
-                radius: Commons.Style.space(6)
-              }
-              contentItem: Text {
-                textFormat: Text.PlainText
-                text: popover.tr("fill." + fillBtn.modelData.id, fillBtn.modelData.fallback)
-                color: Commons.Color.tooltip.text
-                font.family: Commons.Style.font.family
-                font.pixelSize: Commons.Style.font.caption
-                leftPadding: Commons.Style.space(8)
-                rightPadding: Commons.Style.space(8)
-                topPadding: Commons.Style.space(5)
-                bottomPadding: Commons.Style.space(5)
-              }
-            }
-
-            MouseArea {
-              id: fmouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (popover.service) popover.service.setShapeFill(fillBtn.modelData.id)
-              }
-            }
+            horizontalPadding: Commons.Style.space(4)
+            text: popover.tr("fill.short." + modelData.id, modelData.short)
+            selected: popover.activeShapeFill === modelData.id
+            tooltipText: popover.tr("fill." + modelData.id, modelData.fallback)
+            onClicked: if (popover.service) popover.service.setShapeFill(modelData.id)
           }
         }
       }

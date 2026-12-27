@@ -5,7 +5,6 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons as Commons
-import qs.Ui as Ui
 import "TeachModel.js" as Model
 
 PanelWindow { // qmllint disable uncreatable-type
@@ -260,6 +259,33 @@ PanelWindow { // qmllint disable uncreatable-type
       })
     }
   }
+
+  // Moves keyboard focus into a popover that was opened from the keyboard.
+  function focusPopover(popover) {
+    Qt.callLater(function() {
+      if (popover.open) popover.focusSelected()
+    })
+  }
+
+  // A closed popover can leave focus nowhere; hand it back to the shortcuts
+  // unless it is resting on the toolbar, quick bar or zoom HUD.
+  function reclaimFocus() {
+    Qt.callLater(function() {
+      var item = keyCatcher.Window.activeFocusItem
+      while (item) {
+        if (item === toolbar || item === objectQuickBar || item === boardHud) return
+        if (item === colorPopover && overlay.colorPickerOpen) return
+        if (item === shapePopover && overlay.shapePickerOpen) return
+        if (item === boardsPopover && overlay.boardsPopoverOpen) return
+        item = item.parent
+      }
+      overlay.refocusKeys()
+    })
+  }
+
+  onColorPickerOpenChanged: if (!overlay.colorPickerOpen) overlay.reclaimFocus()
+  onShapePickerOpenChanged: if (!overlay.shapePickerOpen) overlay.reclaimFocus()
+  onBoardsPopoverOpenChanged: if (!overlay.boardsPopoverOpen) overlay.reclaimFocus()
 
   function closePopovers() {
     overlay.colorPickerOpen = false
@@ -1950,6 +1976,7 @@ PanelWindow { // qmllint disable uncreatable-type
           overlay.colorPickerOpen = false
           overlay.boardsPopoverOpen = false
           overlay.shapePickerOpen = !overlay.shapePickerOpen
+          if (overlay.shapePickerOpen) overlay.focusPopover(shapePopover)
         } else {
           overlay.service.setTool("shape")
         }
@@ -1972,6 +1999,7 @@ PanelWindow { // qmllint disable uncreatable-type
           overlay.shapePickerOpen = false
           overlay.boardsPopoverOpen = false
           overlay.colorPickerOpen = !overlay.colorPickerOpen
+          if (overlay.colorPickerOpen) overlay.focusPopover(colorPopover)
         }
         event.accepted = true
       } else if (!ctrl && event.key === Qt.Key_W) {
@@ -2031,9 +2059,43 @@ PanelWindow { // qmllint disable uncreatable-type
     }
   }
 
+  // Empty board: say how to start. Takes no input.
+  Column {
+    id: emptyHint
+    anchors.centerIn: parent
+    width: Math.min(parent.width - Commons.Style.space(40), Commons.Style.space(560))
+    spacing: Commons.Style.space(8)
+    visible: overlay.whiteboardActive && !!overlay.service && overlay.service.strokeCount === 0
+      && overlay.editingItemId === "" && !overlay.activeStroke && !overlay.activeShapeDraft
+    readonly property color ink: overlay.boardTheme === "light" ? "#000000" : "#ffffff"
+
+    Text {
+      width: parent.width
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: overlay.tr("empty.title", "Empty board")
+      color: Commons.Util.alpha(emptyHint.ink, 0.72)
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.heading
+      font.bold: true
+    }
+
+    Text {
+      width: parent.width
+      horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
+      textFormat: Text.PlainText
+      text: overlay.tr("empty.body", "Draw with the pen, or press N for a note, R for shapes, I for an image.")
+      color: Commons.Util.alpha(emptyHint.ink, 0.6)
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.body
+    }
+  }
+
   // Layer 7: Minimal icon-only floating dock
   TeachToolbar {
     id: toolbar
+    Keys.forwardTo: [keyCatcher]
     z: 10
     service: overlay.service
     catalog: overlay.catalog
@@ -2079,18 +2141,21 @@ PanelWindow { // qmllint disable uncreatable-type
       overlay.shapePickerOpen = false
       overlay.boardsPopoverOpen = false
       overlay.colorPickerOpen = !overlay.colorPickerOpen
+      if (overlay.colorPickerOpen && !keyCatcher.activeFocus) overlay.focusPopover(colorPopover)
     }
     onToggleShapePicker: {
       if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.colorPickerOpen = false
       overlay.boardsPopoverOpen = false
       overlay.shapePickerOpen = !overlay.shapePickerOpen
+      if (overlay.shapePickerOpen && !keyCatcher.activeFocus) overlay.focusPopover(shapePopover)
     }
     onToggleBoardsPopover: {
       if (overlay.editingItemId !== "") overlay.finishInlineEdit()
       overlay.colorPickerOpen = false
       overlay.shapePickerOpen = false
       overlay.boardsPopoverOpen = !overlay.boardsPopoverOpen
+      if (overlay.boardsPopoverOpen && !keyCatcher.activeFocus) overlay.focusPopover(boardsPopover)
     }
     onRequestPickImage: {
       overlay.closePopovers()
@@ -2128,6 +2193,7 @@ PanelWindow { // qmllint disable uncreatable-type
   // Layer 7.2: Contextual Miro Object Quick-Bar floating above selection
   ObjectQuickBar {
     id: objectQuickBar
+    Keys.forwardTo: [keyCatcher]
     z: 10
     service: overlay.service
     catalog: overlay.catalog
@@ -2193,8 +2259,10 @@ PanelWindow { // qmllint disable uncreatable-type
   }
 
   // Layer 7.5: Miro-style bottom-right Zoom, Fit & Mini-map HUD (Whiteboard only)
-  Rectangle {
+  DockSurface {
     id: boardHud
+    quiet: true
+    Keys.forwardTo: [keyCatcher]
     z: 10
     property bool exitActive: false
     property real exitOffsetY: 0
@@ -2239,249 +2307,61 @@ PanelWindow { // qmllint disable uncreatable-type
     anchors.bottom: parent.bottom
     anchors.rightMargin: Math.max(Commons.Style.space(18), Commons.Style.gapsOut * 3)
     anchors.bottomMargin: Math.max(Commons.Style.space(22), Commons.Style.gapsOut * 3)
-    height: Commons.Style.space(38)
+    height: Commons.Style.space(42)
     width: hudRow.implicitWidth + Commons.Style.space(12)
-    radius: height / 2
-    color: Commons.Util.alpha(Commons.Color.background, 0.72)
-    border.width: 1
-    border.color: Commons.Util.alpha(Commons.Color.foreground, 0.22)
 
     Row {
       id: hudRow
       anchors.centerIn: parent
       spacing: Commons.Style.space(2)
 
-      Rectangle {
-        width: Commons.Style.space(28)
-        height: width
-        radius: width / 2
-        color: overlay.miniMapOpen
-          ? Commons.Util.alpha(Commons.Color.accent, 0.18)
-          : (mapMouse.containsMouse ? Commons.Util.alpha(Commons.Color.foreground, 0.10) : "transparent")
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "\u{F0982}"
-          color: overlay.miniMapOpen ? Commons.Color.accent
-            : (mapMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86))
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.icon
-        }
-        ToolTip {
-          visible: mapMouse.containsMouse && !mapMouse.pressed
-          text: overlay.tr("hud.minimap", "Toggle mini-map (M)")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: overlay.tr("hud.minimap", "Toggle mini-map (M)")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-        MouseArea {
-          id: mapMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: overlay.miniMapOpen = !overlay.miniMapOpen
-        }
+      DockButton {
+        size: Commons.Style.space(30)
+        glyph: "\u{F0982}"
+        glyphSize: Commons.Style.font.icon
+        tip: overlay.tr("hud.minimap", "Toggle mini-map (M)")
+        toggled: overlay.miniMapOpen
+        onTriggered: overlay.miniMapOpen = !overlay.miniMapOpen
       }
 
-      Rectangle {
-        width: Commons.Style.space(28)
-        height: width
-        radius: width / 2
-        color: fitMouse.containsMouse ? Commons.Util.alpha(Commons.Color.foreground, 0.10) : "transparent"
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "\u{F18F5}"
-          color: fitMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86)
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.icon
-        }
-        ToolTip {
-          visible: fitMouse.containsMouse && !fitMouse.pressed
-          text: overlay.tr("action.fitBoard", "Fit board to content (F)")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: overlay.tr("action.fitBoard", "Fit board to content (F)")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-        MouseArea {
-          id: fitMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (overlay.service) overlay.service.fitBoardToContent()
-        }
+      DockButton {
+        size: Commons.Style.space(30)
+        glyph: "\u{F18F5}"
+        glyphSize: Commons.Style.font.icon
+        tip: overlay.tr("action.fitBoard", "Fit board to content (F)")
+        onTriggered: if (overlay.service) overlay.service.fitBoardToContent()
       }
 
       Rectangle {
         width: 1
-        height: Commons.Style.space(14)
+        height: Commons.Style.space(16)
         anchors.verticalCenter: parent.verticalCenter
-        color: Commons.Util.alpha(Commons.Color.foreground, 0.14)
+        color: Commons.Util.alpha(Commons.Color.popups.text, 0.24)
       }
 
-      Rectangle {
-        width: Commons.Style.space(28)
-        height: width
-        radius: width / 2
-        color: hudOutMouse.containsMouse ? Commons.Util.alpha(Commons.Color.foreground, 0.10) : "transparent"
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "\u{F06EC}"
-          color: hudOutMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86)
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.icon
-        }
-        ToolTip {
-          visible: hudOutMouse.containsMouse && !hudOutMouse.pressed
-          text: overlay.tr("popup.zoomOut", "Zoom out")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: overlay.tr("popup.zoomOut", "Zoom out")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-        MouseArea {
-          id: hudOutMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (overlay.service) overlay.service.zoomOut(overlay.width * 0.5, overlay.height * 0.5)
-        }
+      DockButton {
+        size: Commons.Style.space(30)
+        glyph: "\u{F06EC}"
+        glyphSize: Commons.Style.font.icon
+        tip: overlay.tr("popup.zoomOut", "Zoom out")
+        onTriggered: if (overlay.service) overlay.service.zoomOut(overlay.width * 0.5, overlay.height * 0.5)
       }
 
-      Rectangle {
-        width: Math.max(Commons.Style.space(44), hudPctText.implicitWidth + Commons.Style.space(10))
-        height: Commons.Style.space(26)
-        radius: height / 2
-        anchors.verticalCenter: parent.verticalCenter
-        color: hudPctMouse.containsMouse ? Commons.Util.alpha(Commons.Color.foreground, 0.10) : "transparent"
-        Text {
-          id: hudPctText
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: Commons.I18n.formatNumber(Math.round(overlay.boardZoom * 100)) + "%"
-          color: Math.abs(overlay.boardZoom - 1.0) > 0.01 ? Commons.Color.accent : Commons.Color.foreground
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.caption
-          font.bold: true
-        }
-        ToolTip {
-          visible: hudPctMouse.containsMouse && !hudPctMouse.pressed
-          text: overlay.tr("action.zoomPercent", "Reset view to 100% (0)")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: overlay.tr("action.zoomPercent", "Reset view to 100% (0)")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-        MouseArea {
-          id: hudPctMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (overlay.service) overlay.service.resetBoardCamera()
-        }
+      DockButton {
+        size: Commons.Style.space(30)
+        width: Commons.Style.space(48)
+        glyph: Commons.I18n.formatNumber(Math.round(overlay.boardZoom * 100)) + "%"
+        glyphSize: Commons.Style.font.bodySmall
+        tip: overlay.tr("action.zoomPercent", "Reset view to 100% (0)")
+        onTriggered: if (overlay.service) overlay.service.resetBoardCamera()
       }
 
-      Rectangle {
-        width: Commons.Style.space(28)
-        height: width
-        radius: width / 2
-        color: hudInMouse.containsMouse ? Commons.Util.alpha(Commons.Color.foreground, 0.10) : "transparent"
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "\u{F06ED}"
-          color: hudInMouse.containsMouse ? Commons.Color.foreground : Commons.Util.alpha(Commons.Color.foreground, 0.86)
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.icon
-        }
-        ToolTip {
-          visible: hudInMouse.containsMouse && !hudInMouse.pressed
-          text: overlay.tr("popup.zoomIn", "Zoom in")
-          delay: 480
-          padding: 0
-          background: Ui.BorderSurface {
-            color: Commons.Color.tooltip.background
-            borderSpec: Commons.Border.flat(Commons.Util.alpha(Commons.Color.foreground, 0.22), 1)
-            radius: Commons.Style.space(6)
-          }
-          contentItem: Text {
-            textFormat: Text.PlainText
-            text: overlay.tr("popup.zoomIn", "Zoom in")
-            color: Commons.Color.tooltip.text
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.caption
-            leftPadding: Commons.Style.space(8)
-            rightPadding: Commons.Style.space(8)
-            topPadding: Commons.Style.space(5)
-            bottomPadding: Commons.Style.space(5)
-          }
-        }
-        MouseArea {
-          id: hudInMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (overlay.service) overlay.service.zoomIn(overlay.width * 0.5, overlay.height * 0.5)
-        }
+      DockButton {
+        size: Commons.Style.space(30)
+        glyph: "\u{F06ED}"
+        glyphSize: Commons.Style.font.icon
+        tip: overlay.tr("popup.zoomIn", "Zoom in")
+        onTriggered: if (overlay.service) overlay.service.zoomIn(overlay.width * 0.5, overlay.height * 0.5)
       }
     }
   }
@@ -2489,6 +2369,7 @@ PanelWindow { // qmllint disable uncreatable-type
   // Layer 8: Compact color & size popover
   ColorPickerPopover {
     id: colorPopover
+    Keys.forwardTo: [keyCatcher]
     z: 11
     service: overlay.service
     catalog: overlay.catalog
@@ -2515,6 +2396,7 @@ PanelWindow { // qmllint disable uncreatable-type
   // Layer 8.5: Full Miro Shape, Connector & Fill Mode Picker (Whiteboard only)
   ShapePickerPopover {
     id: shapePopover
+    Keys.forwardTo: [keyCatcher]
     z: 11
     service: overlay.service
     catalog: overlay.catalog
@@ -2540,6 +2422,7 @@ PanelWindow { // qmllint disable uncreatable-type
   // Layer 8.6: Boards, Explicit Save & Lossless SVG/PNG Export Popover (Whiteboard only)
   BoardsPopover {
     id: boardsPopover
+    Keys.forwardTo: [keyCatcher]
     z: 11
     service: overlay.service
     catalog: overlay.catalog
