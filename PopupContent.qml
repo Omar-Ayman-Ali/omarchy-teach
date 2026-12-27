@@ -59,6 +59,23 @@ Ui.KeyboardPanel {
       if (next) next.forceActiveFocus()
     }
 
+    // A button that hides itself (Cancel, Remove) leaves focus on its container
+    // or nowhere, and the keys stop working. Take it back.
+    function reclaim() {
+      if (!popup.open) return
+      var item = keys.Window.activeFocusItem
+      if (item === keys || (item && item.activeFocusOnTab && item.visible && item.enabled)) return
+      keys.forceActiveFocus()
+    }
+    readonly property Item focused: keys.Window.activeFocusItem
+    onFocusedChanged: Qt.callLater(keys.reclaim)
+    // A hidden control stays the focus item until the next key, which it would eat.
+    Connections {
+      target: keys.focused
+      function onVisibleChanged() { Qt.callLater(keys.reclaim) }
+      function onEnabledChanged() { Qt.callLater(keys.reclaim) }
+    }
+
     Keys.onEscapePressed: popup.widget.close()
     Keys.onTabPressed: step(true)
     Keys.onBacktabPressed: step(false)
