@@ -347,7 +347,7 @@ Item {
                 Text {
                   textFormat: Text.PlainText
                   text: popover.itemCountLabel(boardRow.modelData.itemCount)
-                  color: Commons.Util.mix(popover.fg, Commons.Color.popups.background, 0.2)
+                  color: Commons.Util.mix(popover.fg, Commons.Color.popups.background, 0.08)
                   font.family: Commons.Style.font.family
                   font.pixelSize: Commons.Style.font.caption
                 }

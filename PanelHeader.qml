@@ -11,7 +11,7 @@ Item {
   property string title: ""
   property string subtitle: ""
   property color glyphColor: Commons.Color.accent
-  property color subtitleColor: Util.mix(Commons.Color.popups.text, Commons.Color.popups.background, 0.18)
+  property color subtitleColor: Util.mix(Commons.Color.popups.text, Commons.Color.popups.background, 0.08)
   default property alias trailing: trailingSlot.children
 
   implicitHeight: Math.max(labels.implicitHeight, trailingSlot.childrenRect.height, Style.space(32))

@@ -65,7 +65,7 @@ Rectangle {
     color: root.contentInk
     font.family: Style.font.family
     font.pixelSize: root.glyphSize
-    scale: mouse.pressed ? 0.92 : 1
+    scale: mouse.pressed ? 0.95 : 1
     Behavior on scale {
       NumberAnimation {
         duration: Style.duration(120)

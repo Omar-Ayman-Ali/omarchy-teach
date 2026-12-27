@@ -18,7 +18,7 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     textFormat: Text.PlainText
     text: root.title
-    color: root.section ? Util.mix(Commons.Color.popups.text, Commons.Color.popups.background, 0.2) : Commons.Color.popups.text
+    color: root.section ? Util.mix(Commons.Color.popups.text, Commons.Color.popups.background, 0.08) : Commons.Color.popups.text
     font.family: Style.font.family
     font.pixelSize: root.section ? Style.font.caption : Style.font.subtitle
     font.bold: !root.section

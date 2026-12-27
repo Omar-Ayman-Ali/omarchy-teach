@@ -99,8 +99,9 @@ Ui.KeyboardPanel {
         ActionButton {
           visible: popup.overlayOpen
           iconText: "\u{F0156}"
-          horizontalPadding: Style.space(6)
-          verticalPadding: Style.space(4)
+          width: Style.space(28)
+          height: Style.space(28)
+          horizontalPadding: 0
           tooltipText: popup.catalog.t("popup.closeOverlay")
           onClicked: {
             popup.widget.close()
