@@ -17,7 +17,7 @@ It used to be called Teach. The plugin ID (`io.github.omar-ayman-ali.teach`) and
 Needs Omarchy 4.5 or newer.
 
 ```bash
-omarchy plugin add https://github.com/Omar-Ayman-Ali/omarchy-teach.git --enable
+omarchy plugin add https://github.com/Omar-Ayman-Ali/omarchy-whiteboard.git --enable
 ```
 
 Then use the omarchy-whiteboard icon in the bar:
@@ -196,7 +196,7 @@ Your boards and exports stay where they are.
 
 ## Feedback
 
-Found a bug or missing something? [Open an issue](https://github.com/Omar-Ayman-Ali/omarchy-teach/issues).
+Found a bug or missing something? [Open an issue](https://github.com/Omar-Ayman-Ali/omarchy-whiteboard/issues).
 
 ## License
 
