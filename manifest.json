@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "io.github.omar-ayman-ali.teach",
-  "name": "Teach",
+  "name": "omarchy-whiteboard",
   "version": "1.0.0",
   "author": "Omar Ali",
   "license": "MIT",
@@ -15,7 +15,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Teach",
+    "displayName": "omarchy-whiteboard",
     "description": "Screen annotations, laser pointer, zoom controls, and whiteboard from the Omarchy bar",
     "category": "Tools",
     "aliases": [

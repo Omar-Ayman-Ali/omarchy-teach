@@ -2857,14 +2857,14 @@ function exportBoardSvg(state) {
   if (!pushLine('<svg xmlns="http://www.w3.org/2000/svg" width="' + vbW + '" height="' + vbH + '" viewBox="' + minX + ' ' + minY + ' ' + vbW + ' ' + vbH + '">')) return ""
   if (showGrid) {
     var dotColor = onLight ? "rgba(24,27,34,0.16)" : "rgba(248,250,252,0.16)"
-    if (!pushLine('<defs><pattern id="teach-dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="14" cy="14" r="1.2" fill="' + dotColor + '"/></pattern></defs>')) return ""
+    if (!pushLine('<defs><pattern id="whiteboard-dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="14" cy="14" r="1.2" fill="' + dotColor + '"/></pattern></defs>')) return ""
   }
   if (!pushLine('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="' + xmlEscape(bgHex) + '"/>')) return ""
   if (showGrid) {
-    if (!pushLine('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="url(#teach-dots)"/>')) return ""
+    if (!pushLine('<rect x="' + minX + '" y="' + minY + '" width="' + vbW + '" height="' + vbH + '" fill="url(#whiteboard-dots)"/>')) return ""
   }
 
-  // Z-order matches TeachOverlay: frames -> images -> highlighters -> shapes/stickies -> pen/text
+  // Z-order matches WhiteboardOverlay: frames -> images -> highlighters -> shapes/stickies -> pen/text
   for (var f = 0; f < items.length; f++) {
     if (items[f].kind === "shape" && items[f].shape === "frame") {
       if (!pushLine(svgShapeMarkup(items[f], onLight))) return ""

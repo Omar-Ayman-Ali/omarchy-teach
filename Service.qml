@@ -3,7 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons as Commons
-import "TeachModel.js" as Model
+import "WhiteboardModel.js" as Model
 
 Item {
   id: root
@@ -17,10 +17,10 @@ Item {
   readonly property string stateDir: hasHomeDir ? (homeDir + "/.local/state/omarchy-teach") : ""
   readonly property string boardsDir: hasHomeDir ? (stateDir + "/boards") : ""
   readonly property string assetsDir: hasHomeDir ? (stateDir + "/assets") : ""
-  readonly property string exportDir: hasHomeDir ? (homeDir + "/Pictures/Teach") : ""
+  readonly property string exportDir: hasHomeDir ? (homeDir + "/Pictures/omarchy-whiteboard") : ""
   readonly property string indexFilePath: hasHomeDir ? (stateDir + "/index.json") : ""
   readonly property string legacyBoardFilePath: hasHomeDir ? (stateDir + "/board.json") : ""
-  readonly property string helperScriptPath: decodeURIComponent(Qt.resolvedUrl("teach_io.py").toString().replace(/^file:\/\//, ""))
+  readonly property string helperScriptPath: decodeURIComponent(Qt.resolvedUrl("whiteboard_io.py").toString().replace(/^file:\/\//, ""))
 
   // Configurable defaults (pushed by BarWidget.qml from shell.json)
   property string defaultBoardTheme: "light"
@@ -31,7 +31,7 @@ Item {
   property real spotlightDim: Model.SPOTLIGHT_DEFAULT_DIM
   property bool settingsApplied: false
 
-  // Resource limits matching teach_io.py
+  // Resource limits matching whiteboard_io.py
   readonly property int maxPendingExports: 4
   readonly property int maxExportSvgBytes: 20 * 1024 * 1024
   readonly property int maxExportJobBytes: 24 * 1024 * 1024
@@ -210,12 +210,12 @@ Item {
   }
 
   function notifyDesktop(headline, detail, glyph) {
-    var cmd = ["omarchy-notification-send", "--app-name", "Teach"]
+    var cmd = ["omarchy-notification-send", "--app-name", "omarchy-whiteboard"]
     if (glyph) {
       cmd.push("-g")
       cmd.push(glyph)
     }
-    cmd.push(root.sanitizeNotifyArg(headline, "Teach"))
+    cmd.push(root.sanitizeNotifyArg(headline, "omarchy-whiteboard"))
     if (detail) cmd.push(root.sanitizeNotifyArg(detail, ""))
     Quickshell.execDetached(cmd)
   }
@@ -1910,7 +1910,7 @@ Item {
       root.legacyBoardText = ""
       root.legacyBoardChecked = true
       if (error !== FileViewError.FileNotFound) {
-        console.warn("Teach: legacy board.json unreadable:", FileViewError.toString(error))
+        console.warn("omarchy-whiteboard: legacy board.json unreadable:", FileViewError.toString(error))
       }
     }
   }
@@ -2102,7 +2102,7 @@ Item {
         // Fall through to failure notice.
       }
       if (!ok) {
-        var detail = root.tr("notify.exportPermDetail", "Check ~/Pictures/Teach permissions")
+        var detail = root.tr("notify.exportPermDetail", "Check ~/Pictures/omarchy-whiteboard permissions")
         if (errCode === "image_too_large") detail = root.tr("notify.embedTooLarge", "An embedded image exceeds the 20 MB limit")
         else if (errCode === "export_too_large") detail = root.tr("notify.exportTooLarge", "Export exceeds the size limit")
         root.notifyDesktop(root.tr("notify.exportFailed", "Export failed"), detail, "\u{F0156}")
@@ -2359,7 +2359,7 @@ Item {
   Loader {
     id: overlayLoader
     active: (root.overlayOpen || root.overlayClosing) && !root.sessionLocked
-    source: Qt.resolvedUrl("TeachOverlay.qml")
+    source: Qt.resolvedUrl("WhiteboardOverlay.qml")
     onLoaded: {
       if (item) {
         item.service = root

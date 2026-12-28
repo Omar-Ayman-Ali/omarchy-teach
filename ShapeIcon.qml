@@ -1,6 +1,6 @@
 import QtQuick
 import qs.Commons
-import "TeachModel.js" as Model
+import "WhiteboardModel.js" as Model
 
 // A shape button's icon, drawn by the same code that draws the shape on the
 // board, so the picker shows exactly what will be placed.
