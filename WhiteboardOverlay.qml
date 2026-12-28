@@ -5,7 +5,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons as Commons
-import "TeachModel.js" as Model
+import "WhiteboardModel.js" as Model
 
 PanelWindow { // qmllint disable uncreatable-type
   id: overlay
@@ -529,7 +529,7 @@ PanelWindow { // qmllint disable uncreatable-type
   color: "transparent"
   surfaceFormat.opaque: false
   exclusionMode: ExclusionMode.Ignore
-  WlrLayershell.namespace: "omarchy-teach-overlay"
+  WlrLayershell.namespace: "omarchy-whiteboard-overlay"
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: (overlay.passThrough || overlay.overlayClosing) ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
 
@@ -2093,7 +2093,7 @@ PanelWindow { // qmllint disable uncreatable-type
   }
 
   // Layer 7: Minimal icon-only floating dock
-  TeachToolbar {
+  WhiteboardToolbar {
     id: toolbar
     Keys.forwardTo: [keyCatcher]
     z: 10

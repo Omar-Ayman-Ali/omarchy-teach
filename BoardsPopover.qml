@@ -398,7 +398,7 @@ Item {
         width: parent.width
         section: true
         title: popover.tr("boards.export", "Export")
-        value: "~/Pictures/Teach"
+        value: "~/Pictures/omarchy-whiteboard"
       }
 
       // Export row: Lossless SVG & 2x PNG
@@ -411,7 +411,7 @@ Item {
           width: parent.halfW
           iconText: "\u{F0721}"
           text: popover.tr("boards.exportSvg", "SVG")
-          tooltipText: popover.tr("boards.exportSvgTip", "Export lossless vector SVG to ~/Pictures/Teach")
+          tooltipText: popover.tr("boards.exportSvgTip", "Export lossless vector SVG to ~/Pictures/omarchy-whiteboard")
           onClicked: {
             if (popover.service) popover.service.exportBoardSvg()
             popover.closeRequested()
@@ -422,7 +422,7 @@ Item {
           width: parent.halfW
           iconText: "\u{F021F}"
           text: popover.tr("boards.exportPng", "PNG 2×")
-          tooltipText: popover.tr("boards.exportPngTip", "Export crisp 2× PNG to ~/Pictures/Teach")
+          tooltipText: popover.tr("boards.exportPngTip", "Export crisp 2× PNG to ~/Pictures/omarchy-whiteboard")
           onClicked: {
             if (popover.service) popover.service.exportBoardPng()
             popover.closeRequested()

@@ -5,12 +5,12 @@ import url from "node:url"
 import vm from "node:vm"
 
 const here = path.dirname(url.fileURLToPath(import.meta.url))
-const modelPath = path.join(here, "..", "TeachModel.js")
+const modelPath = path.join(here, "..", "WhiteboardModel.js")
 const raw = fs.readFileSync(modelPath, "utf8").replace(/^\s*\.pragma\s+library\s*$/m, "")
 
 const ctx = {}
 vm.createContext(ctx)
-vm.runInContext(raw, ctx, { filename: "TeachModel.js" })
+vm.runInContext(raw, ctx, { filename: "WhiteboardModel.js" })
 
 // Tool, shape & theme normalization
 assert.equal(ctx.normalizeTool("LASER"), "laser")
@@ -477,4 +477,4 @@ calls.length = 0
 ctx.drawSpotlight(mockCtx, 1200, 750, 400, 300, 135, 1.0, 0.82)
 assert.ok(calls.some((c) => Array.isArray(c) && c[0] === "rect"))
 
-console.log("teach-model.test.mjs: all assertions passed")
+console.log("whiteboard-model.test.mjs: all assertions passed")

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stdlib-only helper for Omarchy Teach plugin: lossless images, SVG embedding, PNG export, board cleanup."""
+"""Stdlib-only helper for omarchy-whiteboard plugin: lossless images, SVG embedding, PNG export, board cleanup."""
 
 import base64
 import hashlib
@@ -91,7 +91,7 @@ def default_boards_dir():
 
 
 def default_export_dir():
-    return os.path.realpath(os.path.join(os.path.expanduser("~"), "Pictures", "Teach"))
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), "Pictures", "omarchy-whiteboard"))
 
 
 def is_valid_abs_path(path):
@@ -445,7 +445,7 @@ def detect_dimensions(path):
     magick = shutil.which("magick")
     if magick and coder:
         try:
-            with tempfile.TemporaryDirectory(prefix="teach_id_") as tmp_dir:
+            with tempfile.TemporaryDirectory(prefix="whiteboard_id_") as tmp_dir:
                 rc, out_raw, err_kind, _stderr = run_capture_bounded(
                     [magick, "identify", "-format", "%w %h", "--", f"{coder}:{path}[0]"],
                     4096,
@@ -479,7 +479,7 @@ def write_dedup_asset(assets_dir, raw_bytes, ext):
             raise OSError("refusing_symlink_destination")
     except FileNotFoundError:
         pass
-    fd, tmp_path = tempfile.mkstemp(prefix=".teach_asset_", suffix=ext, dir=assets_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=".whiteboard_asset_", suffix=ext, dir=assets_dir)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_bytes)
@@ -710,7 +710,7 @@ def write_bytes_atomic_nofollow(path, encoded, suffix=".tmp"):
             raise OSError("refusing_non_regular_destination")
     except FileNotFoundError:
         pass
-    fd, tmp_path = tempfile.mkstemp(prefix=".teach_tmp_", suffix=suffix, dir=parent)
+    fd, tmp_path = tempfile.mkstemp(prefix=".whiteboard_tmp_", suffix=suffix, dir=parent)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(encoded)
@@ -756,10 +756,10 @@ def render_embedded_svg_to_png(embedded, png_path, scale=2.0):
     except FileNotFoundError:
         pass
 
-    tmp_out_fd, tmp_out_png = tempfile.mkstemp(prefix=".teach_out_", suffix=".png", dir=out_dir)
+    tmp_out_fd, tmp_out_png = tempfile.mkstemp(prefix=".whiteboard_out_", suffix=".png", dir=out_dir)
     os.close(tmp_out_fd)
     try:
-        with tempfile.TemporaryDirectory(prefix="teach_render_") as work_dir:
+        with tempfile.TemporaryDirectory(prefix="whiteboard_render_") as work_dir:
             tmp_svg = os.path.join(work_dir, "board.svg")
             with open(tmp_svg, "wb") as f:
                 f.write(encoded)

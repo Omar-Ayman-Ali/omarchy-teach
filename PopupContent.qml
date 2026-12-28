@@ -3,7 +3,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
-import "TeachModel.js" as Model
+import "WhiteboardModel.js" as Model
 
 Ui.KeyboardPanel {
   id: popup

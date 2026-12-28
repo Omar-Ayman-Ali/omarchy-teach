@@ -1,4 +1,4 @@
-# Teach
+# omarchy-whiteboard
 
 **Draw on your screen, point with a laser, and switch to an infinite whiteboard, all from the Omarchy bar.**
 
@@ -6,7 +6,9 @@
 
 <sub>The real interface over a sample desktop.</sub>
 
-Teach is an [Omarchy](https://omarchy.org) plugin for lessons, talks and screen shares. It runs inside `omarchy-shell`, with no background daemon and no network requests.
+omarchy-whiteboard is an [Omarchy](https://omarchy.org) plugin for lessons, talks and screen shares. It runs inside `omarchy-shell`, with no background daemon and no network requests.
+
+It used to be called Teach. The plugin ID (`io.github.omar-ayman-ali.teach`) and the folder your boards are saved in keep the old name, so existing installs, shortcuts and boards carry on working.
 
 [Install](#install) · [Features](#features) · [Shortcuts](#shortcuts) · [Commands](#commands) · [Settings](#settings) · [Your files](#your-files)
 
@@ -15,10 +17,10 @@ Teach is an [Omarchy](https://omarchy.org) plugin for lessons, talks and screen 
 Needs Omarchy 4.5 or newer.
 
 ```bash
-omarchy plugin add https://github.com/Omar-Ayman-Ali/omarchy-teach.git --enable
+omarchy plugin add https://github.com/Omar-Ayman-Ali/omarchy-whiteboard.git --enable
 ```
 
-Then use the Teach icon in the bar:
+Then use the omarchy-whiteboard icon in the bar:
 
 - **Left-click** opens the screen overlay.
 - **Middle-click** opens the whiteboard.
@@ -40,7 +42,7 @@ omarchy plugin enable io.github.omar-ayman-ali.teach --section right
 <details>
 <summary>Dependencies</summary>
 
-Teach uses `hyprctl`, `python3` (standard library only) and the Nerd Font icons that come with Omarchy. These are optional:
+omarchy-whiteboard uses `hyprctl`, `python3` (standard library only) and the Nerd Font icons that come with Omarchy. These are optional:
 
 | Tool | Used for |
 | --- | --- |
@@ -58,7 +60,7 @@ Teach uses `hyprctl`, `python3` (standard library only) and the Nerd Font icons 
 - **Laser pointer:** a glowing trail that fades by itself.
 - **Spotlight:** hold `Ctrl` to dim everything except a circle around the cursor, and scroll to resize it.
 - **Zoom:** magnify the desktop from 1× to 5×.
-- **Click through:** switch to the cursor tool to use the apps underneath without closing Teach.
+- **Click through:** switch to the cursor tool to use the apps underneath without closing omarchy-whiteboard.
 
 ### On the whiteboard
 
@@ -71,7 +73,7 @@ Teach uses `hyprctl`, `python3` (standard library only) and the Nerd Font icons 
 
 ## Shortcuts
 
-These work while Teach is open.
+These work while omarchy-whiteboard is open.
 
 | Tools | |
 | --- | --- |
@@ -85,7 +87,7 @@ These work while Teach is open.
 | `+` / `-` / `0` | Zoom in / out / reset |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `C` | Clear the current layer (you can undo this) |
-| `Esc` | Close the popover, deselect, or close Teach |
+| `Esc` | Close the popover, deselect, or close omarchy-whiteboard |
 
 | Whiteboard | |
 | --- | --- |
@@ -125,7 +127,7 @@ Drag the toolbar's background to move it, and double-click it to center it again
 
 ## Commands
 
-Control Teach from a script or a Hyprland shortcut:
+Control omarchy-whiteboard from a script or a Hyprland shortcut:
 
 ```bash
 omarchy-shell io.github.omar-ayman-ali.teach toggle
@@ -133,7 +135,7 @@ omarchy-shell io.github.omar-ayman-ali.teach toggle
 
 | Command | What it does |
 | --- | --- |
-| `toggle`, `open`, `close` | Show or hide Teach |
+| `toggle`, `open`, `close` | Show or hide omarchy-whiteboard |
 | `whiteboard`, `spotlight` | Switch the whiteboard or spotlight |
 | `tool shape`, `shape diamond`, `fill solid` | Pick a tool, shape or fill |
 | `color "#FF55AA"`, `size 12` | Set the color or size |
@@ -150,12 +152,12 @@ omarchy-shell io.github.omar-ayman-ali.teach toggle
 Add the ones you want to `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + ALT + T", "Toggle Teach overlay", "omarchy-shell io.github.omar-ayman-ali.teach toggle")
-o.bind("SUPER + ALT + W", "Teach whiteboard", "omarchy-shell io.github.omar-ayman-ali.teach whiteboard")
-o.bind("SUPER + ALT + P", "Teach spotlight", "omarchy-shell io.github.omar-ayman-ali.teach spotlight")
-o.bind("SUPER + Z", "Zoom in (Teach)", "omarchy-shell io.github.omar-ayman-ali.teach zoomIn")
-o.bind("SUPER + SHIFT + Z", "Zoom out (Teach)", "omarchy-shell io.github.omar-ayman-ali.teach zoomOut")
-o.bind("SUPER + ALT + Z", "Reset zoom (Teach)", "omarchy-shell io.github.omar-ayman-ali.teach zoomReset")
+o.bind("SUPER + ALT + T", "Toggle omarchy-whiteboard", "omarchy-shell io.github.omar-ayman-ali.teach toggle")
+o.bind("SUPER + ALT + W", "Open the whiteboard", "omarchy-shell io.github.omar-ayman-ali.teach whiteboard")
+o.bind("SUPER + ALT + P", "Spotlight", "omarchy-shell io.github.omar-ayman-ali.teach spotlight")
+o.bind("SUPER + Z", "Zoom in (omarchy-whiteboard)", "omarchy-shell io.github.omar-ayman-ali.teach zoomIn")
+o.bind("SUPER + SHIFT + Z", "Zoom out (omarchy-whiteboard)", "omarchy-shell io.github.omar-ayman-ali.teach zoomOut")
+o.bind("SUPER + ALT + Z", "Reset zoom (omarchy-whiteboard)", "omarchy-shell io.github.omar-ayman-ali.teach zoomReset")
 ```
 
 </details>
@@ -169,7 +171,7 @@ Change these in Omarchy's bar settings, or under the widget entry in `~/.config/
 | `defaultBoardTheme` | `"light"` | Opens the whiteboard in `"light"` or `"dark"` |
 | `showBoardGrid` | `true` | Shows the dot grid |
 | `showZoomOnBar` | `true` | Shows the zoom level beside the bar icon |
-| `resetZoomOnClose` | `true` | Returns to 1× when Teach closes |
+| `resetZoomOnClose` | `true` | Returns to 1× when omarchy-whiteboard closes |
 | `crispIntegerZoom` | `true` | Keeps text sharp at 2×, 3×, 4× and 5× |
 | `spotlightRadius` | `135` | Spotlight size in pixels, 45 to 450 |
 | `spotlightDimPercent` | `82` | Darkness around the spotlight, 30 to 96 |
@@ -180,7 +182,7 @@ Change these in Omarchy's bar settings, or under the widget entry in `~/.config/
 | --- | --- |
 | Boards | `~/.local/state/omarchy-teach/boards/` |
 | Images on boards | `~/.local/state/omarchy-teach/assets/` (up to 20 MB each) |
-| Exports | `~/Pictures/Teach/` |
+| Exports | `~/Pictures/omarchy-whiteboard/` (`~/Pictures/Teach/` before the rename) |
 
 ## Remove
 
@@ -194,7 +196,7 @@ Your boards and exports stay where they are.
 
 ## Feedback
 
-Found a bug or missing something? [Open an issue](https://github.com/Omar-Ayman-Ali/omarchy-teach/issues).
+Found a bug or missing something? [Open an issue](https://github.com/Omar-Ayman-Ali/omarchy-whiteboard/issues).
 
 ## License
 

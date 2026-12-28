@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons as Commons
-import "TeachModel.js" as Model
+import "WhiteboardModel.js" as Model
 
 Item {
   id: toolbar
